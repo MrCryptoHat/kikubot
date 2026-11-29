@@ -404,6 +404,15 @@ class Config:
             if glm_settings
             else self.config_dir / "glm-settings.json"
         )
+        # Kimi runtime (Moonshot): same mechanism as GLM — a Claude Code
+        # settings file whose `env` points `claude` at Moonshot's
+        # Anthropic-compatible endpoint. No file → no Kimi picker tab.
+        kimi_settings = os.getenv("KIKUBOT_KIMI_SETTINGS")
+        self.kimi_settings_path = (
+            Path(kimi_settings).expanduser()
+            if kimi_settings
+            else self.config_dir / "kimi-settings.json"
+        )
         # Grok CLI command (launched in a grok-runtime window). Like codex,
         # no `--name` flag — the tmux window name is set at creation.
         self.grok_command = os.getenv("GROK_COMMAND", "grok")

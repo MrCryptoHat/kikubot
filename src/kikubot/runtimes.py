@@ -1,4 +1,4 @@
-"""Agent runtime abstraction — Claude Code, Codex, Grok, GLM, and future CLIs.
+"""Agent runtime abstraction — Claude Code, Codex, Grok, GLM, Kimi, and future CLIs.
 
 An agent *runtime* is the CLI a topic's window runs (Claude Code, OpenAI Codex,
 …). It is a second axis, independent of the *transport* (tmux vs docker — see
@@ -42,7 +42,7 @@ Window-bootstrap divergence is expressed as *capabilities*, not name checks:
 compare ``runtime.name``.
 
 Key API: ``get_runtime(name)`` → AgentRuntime; module singletons ``CLAUDE`` /
-``CODEX`` / ``GROK`` / ``GLM``; ``RUNTIMES`` registry; ``monitored_runtimes()`` /
+``CODEX`` / ``GROK`` / ``GLM`` / ``KIMI``; ``RUNTIMES`` registry; ``monitored_runtimes()`` /
 ``pickable_runtimes()`` (installed CLIs only) / ``default_runtime()``
 (KIKUBOT_DEFAULT_RUNTIME, validated + availability-checked); ``is_valid_runtime``.
 """
@@ -96,6 +96,7 @@ _CLAUDE_EXIT_COMMANDS = ("/exit", "/quit", "/logout", "/background", "/bg", "/re
 CODEX_RUNTIME = "codex"
 GROK_RUNTIME = "grok"
 GLM_RUNTIME = "glm"
+KIMI_RUNTIME = "kimi"
 
 # A transcript reference the monitor tracks: (session_id, file_path).
 TranscriptRef = tuple[str, Path]
@@ -1681,14 +1682,14 @@ class GrokRuntime(AgentRuntime):
         return (session_dir / "updates.jsonl") if session_dir else None
 
 
-class GlmRuntime(ClaudeRuntime):
-    """GLM (z.ai Coding Plan) — Claude Code itself, served by z.ai's endpoint.
+class ClaudeCompatRuntime(ClaudeRuntime):
+    """Claude Code itself, served by a third-party Anthropic-compatible API.
 
-    z.ai ships no terminal CLI of its own: its supported path is Claude Code
-    with ``ANTHROPIC_BASE_URL`` pointed at its Anthropic-compatible API and the
-    Claude model aliases mapped onto GLM models. So the pane, the transcripts,
-    the SessionStart hook and every TUI anchor are Claude's; the only
-    divergence is the launch line, which adds ``--settings <file>`` — that
+    For providers whose supported coding-agent path is Claude Code with
+    ``ANTHROPIC_BASE_URL`` pointed at their endpoint and the Claude model
+    aliases mapped onto their models (z.ai GLM, Moonshot Kimi). The pane, the
+    transcripts, the SessionStart hook and every TUI anchor are Claude's; the
+    only divergence is the launch line, which adds ``--settings <file>`` — that
     file's ``env`` block (endpoint, key, model mapping) overlays THIS process
     only, while ``~/.claude/settings.json`` — every other agent — stays on
     Anthropic. No settings file ⇒ no picker tab.
@@ -1696,23 +1697,25 @@ class GlmRuntime(ClaudeRuntime):
     Shared with Claude, by construction: ``~/.claude/projects`` (so both tabs
     list the same resumable sessions — resuming one under the other just
     changes who answers) and the ``claude`` binary (so its version canary is
-    Claude's).
+    Claude's). A subclass supplies ``name``/``display_name``/``picker_icon``
+    and ``settings_path``.
     """
 
-    name = GLM_RUNTIME
-    display_name = "GLM"
-    picker_icon = "🟢"
-    # Its own --settings carries the z.ai env; and Claude's account limits
-    # would be the wrong limits for a z.ai agent anyway.
+    # Its own --settings carries the provider env; and Claude's account
+    # limits would be the wrong limits for this provider's agent anyway.
     statusline_tap = False
-    # The aliases map onto z.ai models there; Claude's names would mislead.
+    # The aliases map onto the provider's models; Claude's names would mislead.
     model_aliases = ()
 
+    @property
+    def settings_path(self) -> Path:
+        raise NotImplementedError
+
     def is_available(self) -> bool:
-        return super().is_available() and config.glm_settings_path.is_file()
+        return super().is_available() and self.settings_path.is_file()
 
     def _claude_invocation(self) -> str:
-        path = shlex.quote(str(config.glm_settings_path))
+        path = shlex.quote(str(self.settings_path))
         return f"{config.claude_command} --settings {path}"
 
     async def cli_version(self) -> str | None:
@@ -1723,23 +1726,55 @@ class GlmRuntime(ClaudeRuntime):
     async def iter_transcripts(
         self, session_manager: Any, monitor: Any, active_session_ids: set[str]
     ) -> list[TranscriptRef]:
-        # A GLM window registers through the same SessionStart hook, so its
+        # Such a window registers through the same SessionStart hook, so its
         # session is already in Claude's pass (which keys on the session_map,
         # not on the window's runtime). Returning it here too would deliver
         # every reply twice.
         return []
 
 
+class GlmRuntime(ClaudeCompatRuntime):
+    """GLM (z.ai Coding Plan) — z.ai ships no terminal CLI of its own."""
+
+    name = GLM_RUNTIME
+    display_name = "GLM"
+    picker_icon = "🟢"
+
+    @property
+    def settings_path(self) -> Path:
+        return config.glm_settings_path
+
+
+class KimiRuntime(ClaudeCompatRuntime):
+    """Kimi (Moonshot) — Claude Code on Moonshot's Anthropic-compatible API.
+
+    Moonshot also ships its own Kimi Code CLI; this runtime deliberately
+    doesn't drive it (a native runtime would need its own parser, detectors
+    and shell-escape audit) — the model through Claude Code reuses all of
+    Claude's.
+    """
+
+    name = KIMI_RUNTIME
+    display_name = "Kimi"
+    picker_icon = "🟣"
+
+    @property
+    def settings_path(self) -> Path:
+        return config.kimi_settings_path
+
+
 CLAUDE = ClaudeRuntime()
 CODEX = CodexRuntime()
 GROK = GrokRuntime()
 GLM = GlmRuntime()
+KIMI = KimiRuntime()
 
 RUNTIMES: dict[str, AgentRuntime] = {
     CLAUDE.name: CLAUDE,
     CODEX.name: CODEX,
     GROK.name: GROK,
     GLM.name: GLM,
+    KIMI.name: KIMI,
 }
 
 

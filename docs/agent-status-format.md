@@ -72,7 +72,7 @@ Rules:
 
 | Field | Meaning |
 |---|---|
-| `runtime` | `claude`, `codex`, `grok`, `glm`, … |
+| `runtime` | `claude`, `codex`, `grok`, `glm`, `kimi`, … |
 | `ts` | unix seconds the answer was built |
 | `state` | `working`, `idle`, `waiting` (a question or permission prompt waits for the user), `gone` (no agent running) |
 | `model` | the model selected for the session |

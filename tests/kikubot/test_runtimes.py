@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from kikubot.runtimes import CLAUDE, CODEX, GLM, GROK, get_runtime
+from kikubot.runtimes import CLAUDE, CODEX, GLM, GROK, KIMI, get_runtime
 
 _SEP = "─" * 40
 
@@ -224,6 +224,7 @@ class TestGlmRuntime:
             MagicMock(
                 claude_command="claude",
                 glm_settings_path=Path(settings),
+                kimi_settings_path=Path("/cfg/kimi.json"),
                 usage_limits_enabled=False,
             ),
         )
@@ -266,6 +267,55 @@ class TestGlmRuntime:
         assert GLM.panel_actions == CLAUDE.panel_actions
         assert GLM.picker_icon == "🟢"
         assert get_runtime("glm") is GLM
+
+
+class TestKimiRuntime:
+    """Kimi = Claude Code with a Moonshot settings overlay — the same
+    ClaudeCompatRuntime as GLM, its own settings file."""
+
+    _SID = "0a1b2c3d-0000-4000-8000-000000000000"
+
+    def _cfg(self, monkeypatch):
+        from pathlib import Path
+        from unittest.mock import MagicMock
+
+        import kikubot.runtimes as rt
+
+        monkeypatch.setattr(
+            rt,
+            "config",
+            MagicMock(
+                claude_command="claude",
+                glm_settings_path=Path("/cfg/glm.json"),
+                kimi_settings_path=Path("/cfg/kimi settings.json"),
+                usage_limits_enabled=False,
+            ),
+        )
+
+    def test_launch_uses_its_own_settings_file(self, monkeypatch):
+        self._cfg(monkeypatch)
+        assert (
+            KIMI.launch_command("proj")
+            == "claude --settings '/cfg/kimi settings.json' --name proj"
+        )
+        assert KIMI.launch_command("proj", self._SID).endswith(
+            f"--name proj --resume {self._SID}"
+        )
+
+    async def test_no_second_transcript_pass_or_canary(self):
+        assert await KIMI.iter_transcripts(None, None, {self._SID}) == []
+        assert await KIMI.cli_version() is None
+
+    def test_claude_shaped_capabilities(self):
+        assert KIMI.name == "kimi"
+        assert KIMI.display_name == "Kimi"
+        assert KIMI.uses_session_map is True
+        assert KIMI.exit_command() == "/exit"
+        assert KIMI.panel_actions == CLAUDE.panel_actions
+        assert KIMI.statusline_tap is False
+        assert KIMI.model_aliases == ()
+        assert KIMI.picker_icon == "🟣"
+        assert get_runtime("kimi") is KIMI
 
 
 class TestImageInput:
@@ -358,7 +408,9 @@ class TestAvailabilityGating:
         # actual CLIs and defeat the availability-gating assertions below.
         monkeypatch.setattr(rt, "_login_shell_which", lambda b: None)
 
-    def _patch_cfg(self, monkeypatch, default="claude", glm_settings=None):
+    def _patch_cfg(
+        self, monkeypatch, default="claude", glm_settings=None, kimi_settings=None
+    ):
         from pathlib import Path
         from unittest.mock import MagicMock
 
@@ -372,6 +424,7 @@ class TestAvailabilityGating:
                 codex_command="codex",
                 grok_command="grok",
                 glm_settings_path=glm_settings or Path("/nonexistent/glm.json"),
+                kimi_settings_path=kimi_settings or Path("/nonexistent/kimi.json"),
                 default_runtime=default,
             ),
         )
@@ -403,6 +456,22 @@ class TestAvailabilityGating:
         assert pickable_runtimes() == [CLAUDE, GLM]
         self._patch_which(monkeypatch, set())
         assert GLM.is_available() is False
+
+    def test_kimi_tab_needs_its_settings_file(self, monkeypatch, tmp_path):
+        # Kimi = the claude binary + a Moonshot settings file, after GLM.
+        from kikubot.runtimes import pickable_runtimes
+
+        self._patch_which(monkeypatch, {"claude"})
+        glm = tmp_path / "glm-settings.json"
+        glm.write_text("{}")
+        kimi = tmp_path / "kimi-settings.json"
+        kimi.write_text("{}")
+        self._patch_cfg(monkeypatch, kimi_settings=kimi)
+        assert pickable_runtimes() == [CLAUDE, KIMI]
+        self._patch_cfg(monkeypatch, glm_settings=glm, kimi_settings=kimi)
+        assert pickable_runtimes() == [CLAUDE, GLM, KIMI]
+        self._patch_which(monkeypatch, set())
+        assert KIMI.is_available() is False
 
     def test_missing_codex_hides_its_tab(self, monkeypatch):
         from kikubot.runtimes import pickable_runtimes
@@ -1009,6 +1078,7 @@ class TestStatuslineLaunch:
                 claude_command="claude",
                 usage_limits_enabled=True,
                 glm_settings_path=Path("/cfg/glm.json"),
+                kimi_settings_path=Path("/cfg/kimi.json"),
             ),
         )
         seen: list[bool] = []
@@ -1025,4 +1095,8 @@ class TestStatuslineLaunch:
         # GLM keeps its own --settings (z.ai env) and no Claude limits.
         assert (
             GLM.launch_command("proj") == "claude --settings /cfg/glm.json --name proj"
+        )
+        assert (
+            KIMI.launch_command("proj")
+            == "claude --settings /cfg/kimi.json --name proj"
         )
