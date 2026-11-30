@@ -193,6 +193,91 @@ def _is_machine_user_text(text: str) -> bool:
     return text.lstrip().lower().startswith(_MACHINE_TEXT_PREFIXES)
 
 
+# A picker row's title comes from these two windows of a transcript, never the
+# whole file: a Claude JSONL keeps every tool result (base64 images included)
+# and reaches hundreds of MB, so reading one whole per row held a topic's first
+# message 36–84 s on a Mac with 0.3–1.4 GB per folder. The newest typed line is
+# near the end; old-style "summary" entries sit at the top.
+SESSION_TITLE_TAIL_BYTES = 4 * 1024 * 1024
+SESSION_TITLE_HEAD_BYTES = 64 * 1024
+# A summary entry is one short line; skipping long ones keeps json.loads off
+# multi-MB tool results that merely contain the word.
+_SUMMARY_LINE_MAX = 64 * 1024
+
+
+def _read_session_title(path: Path) -> tuple[str, int] | None:
+    """``(summary, lines read)`` of a Claude transcript, from its head and tail.
+
+    Blocking — callers run it in a thread. The summary is the last ``summary``
+    entry, else the newest user line a person typed, else the newest user
+    line at all, cut to 50 chars ("Untitled" if none). The count covers only
+    the lines read; it is >0 exactly when the transcript has content. None if
+    the file can't be read.
+    """
+    try:
+        with open(path, "rb", opener=regular_opener) as f:
+            size = os.fstat(f.fileno()).st_size
+            tail_start = max(0, size - SESSION_TITLE_TAIL_BYTES)
+            f.seek(tail_start)
+            tail = f.read(size - tail_start)
+            head = b""
+            if tail_start:
+                f.seek(0)
+                head = f.read(min(SESSION_TITLE_HEAD_BYTES, tail_start))
+    except OSError:
+        return None
+
+    tail_lines = tail.split(b"\n")
+    head_lines = head.split(b"\n")
+    if tail_start:
+        tail_lines = tail_lines[1:]  # starts mid-line
+        head_lines = head_lines[:-1]  # ends mid-line
+    tail_lines = [ln.strip() for ln in tail_lines if ln.strip()]
+    head_lines = [ln.strip() for ln in head_lines if ln.strip()]
+    count = len(tail_lines) + len(head_lines)
+    if not count and size:
+        count = 1  # one line longer than the window: still a transcript
+
+    def entry(line: bytes) -> dict | None:
+        try:
+            data = json.loads(line)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def last_summary(lines: list[bytes]) -> str:
+        for line in reversed(lines):
+            if len(line) > _SUMMARY_LINE_MAX or b'"summary"' not in line:
+                continue
+            data = entry(line)
+            if data and data.get("type") == "summary" and data.get("summary"):
+                return str(data["summary"])
+        return ""
+
+    summary = last_summary(tail_lines) or last_summary(head_lines)
+    if summary:
+        return summary, count
+
+    # Prefer something a person actually typed: a session's newest "user"
+    # entry is often a caveat block, a task notification or an image
+    # placeholder, which makes a picker row unreadable.
+    last_user = ""
+    for line in [*reversed(tail_lines), *reversed(head_lines)]:
+        if b'"user"' not in line:
+            continue
+        data = entry(line)
+        if not data or not TranscriptParser.is_user_message(data):
+            continue
+        parsed = TranscriptParser.parse_message(data)
+        text = parsed.text.strip() if parsed else ""
+        if not text:
+            continue
+        if not _is_machine_user_text(text):
+            return text[:50], count
+        last_user = last_user or text
+    return (last_user[:50] if last_user else "Untitled"), count
+
+
 # Settle after a key that can end the CLI, before the next pane write.
 FINAL_SETTLE_SEC = 1.0
 # A container's session map read is capped: it writes that file.
@@ -2153,45 +2238,12 @@ class SessionManager:
         if file_path is None:
             return None
 
-        # Single pass: read file once, extract summary + count messages
-        summary = ""
-        last_user_msg = ""
-        last_human_msg = ""
-        message_count = 0
-        try:
-            async with aiofiles.open(
-                file_path, "r", encoding="utf-8", opener=regular_opener
-            ) as f:
-                async for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    message_count += 1
-                    try:
-                        data = json.loads(line)
-                        # Check for summary
-                        if data.get("type") == "summary":
-                            s = data.get("summary", "")
-                            if s:
-                                summary = s
-                        # Track last user message as fallback
-                        elif TranscriptParser.is_user_message(data):
-                            parsed = TranscriptParser.parse_message(data)
-                            if parsed and parsed.text.strip():
-                                last_user_msg = parsed.text.strip()
-                                if not _is_machine_user_text(last_user_msg):
-                                    last_human_msg = last_user_msg
-                    except json.JSONDecodeError:
-                        continue
-        except OSError:
+        # Off the event loop: parsing even a few MB of tail is too long to
+        # stall every other topic for.
+        read = await asyncio.to_thread(_read_session_title, file_path)
+        if read is None:
             return None
-
-        if not summary:
-            # Prefer something a person actually typed: a session's newest
-            # "user" entry is often a caveat block, a task notification or an
-            # image placeholder, which makes a picker row unreadable.
-            best = last_human_msg or last_user_msg
-            summary = best[:50] if best else "Untitled"
+        summary, message_count = read
 
         return ClaudeSession(
             session_id=session_id,

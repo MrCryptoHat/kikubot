@@ -2590,3 +2590,87 @@ class TestDockerRoles:
         mgr.topic_roles = {"100:42": "r"}
         mgr._sync_docker_roles()
         assert not files["assistant"].exists()
+
+
+class TestReadSessionTitle:
+    """A picker row's title comes from the transcript's head and tail only: a
+    Claude JSONL reaches hundreds of MB, and reading one whole per row held a
+    topic's first message for over a minute."""
+
+    @staticmethod
+    def _user(text: str) -> str:
+        return json.dumps({"type": "user", "message": {"content": text}}) + "\n"
+
+    @staticmethod
+    def _tool(n: int) -> str:
+        return json.dumps({"type": "assistant", "pad": "x" * n}) + "\n"
+
+    def test_newest_typed_line_wins_over_machine_lines(self, tmp_path) -> None:
+        from kikubot.session import _read_session_title
+
+        f = tmp_path / "s.jsonl"
+        f.write_text(
+            self._user("first ask")
+            + self._user("fix the header please")
+            + self._user("<task-notification>done</task-notification>")
+            + self._tool(10)
+        )
+        assert _read_session_title(f) == ("fix the header please", 4)
+
+    def test_reads_only_the_windows_of_a_large_file(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from kikubot import session as session_mod
+
+        monkeypatch.setattr(session_mod, "SESSION_TITLE_TAIL_BYTES", 2000)
+        monkeypatch.setattr(session_mod, "SESSION_TITLE_HEAD_BYTES", 500)
+        f = tmp_path / "s.jsonl"
+        f.write_text(
+            json.dumps({"type": "summary", "summary": "old style title"})
+            + "\n"
+            + self._user("typed long ago")
+            + "".join(self._tool(300) for _ in range(40))
+            + self._user("typed just now")
+        )
+        # The summary at the top is still found through the head window.
+        title, count = session_mod._read_session_title(f)
+        assert title == "old style title"
+        assert 0 < count < 42
+
+    def test_typed_line_in_head_when_tail_has_none(self, tmp_path, monkeypatch) -> None:
+        from kikubot import session as session_mod
+
+        monkeypatch.setattr(session_mod, "SESSION_TITLE_TAIL_BYTES", 1000)
+        monkeypatch.setattr(session_mod, "SESSION_TITLE_HEAD_BYTES", 500)
+        f = tmp_path / "s.jsonl"
+        f.write_text(
+            self._user("the task")
+            + "".join(self._tool(300) for _ in range(40))
+            + self._user("(image attached: /tmp/a.png)")
+        )
+        assert session_mod._read_session_title(f)[0] == "the task"
+
+    def test_machine_line_or_untitled_as_last_resort(self, tmp_path) -> None:
+        from kikubot.session import _read_session_title
+
+        f = tmp_path / "s.jsonl"
+        f.write_text(self._user("[Request interrupted by user]"))
+        assert _read_session_title(f) == ("[Request interrupted by user]", 1)
+        f.write_text(self._tool(5))
+        assert _read_session_title(f) == ("Untitled", 1)
+
+    def test_empty_file_has_no_lines(self, tmp_path) -> None:
+        from kikubot.session import _read_session_title
+
+        f = tmp_path / "s.jsonl"
+        f.write_text("")
+        assert _read_session_title(f) == ("Untitled", 0)
+
+    def test_a_fifo_is_refused_not_waited_on(self, tmp_path) -> None:
+        import os
+
+        from kikubot.session import _read_session_title
+
+        fifo = tmp_path / "s.jsonl"
+        os.mkfifo(fifo)
+        assert _read_session_title(fifo) is None
