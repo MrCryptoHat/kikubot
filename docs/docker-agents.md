@@ -123,9 +123,13 @@ So the contract is small, but strict:
 
    ```json
    { "hooks": { "SessionStart": [ { "hooks": [
-     { "type": "command", "command": "/usr/local/bin/kikubot-session-hook", "timeout": 5 }
+     { "type": "command", "command": "/usr/local/bin/kikubot-session-hook", "timeout": 30 }
    ] } ] } }
    ```
+
+   Keep the timeout generous: the hook's output (the brief and the topic's
+   role) reaches the session only if it finishes in time, and a cancelled
+   hook drops both without a word.
 
    **The agent's questions as data** (optional): a second hook, on
    PreToolUse and PostToolUse of `AskUserQuestion`, keeps the pending

@@ -39,6 +39,13 @@ _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 # The hook command suffix for legacy (unquoted) entry detection
 _HOOK_COMMAND_SUFFIX = "kikubot hook"
 
+# Seconds Claude Code waits for the SessionStart hook before cancelling it.
+# The hook prints the session's brief and the topic's /role only on exit, so a
+# cancel loses both silently (the session_map write may still land). It
+# normally takes ~0.3 s, but on a loaded Mac one took 12 s against the 5 s
+# installed before: the session never learned its role.
+SESSION_START_HOOK_TIMEOUT = 30
+
 # Agent-directed briefing injected into every kikubot-owned Claude session as
 # SessionStart context. It exists because the `(send file: …)` marker is
 # kikubot's OWN protocol: nothing in Claude Code hints at it, so an agent asked
@@ -507,16 +514,37 @@ def _install_hook() -> int:
     # of reporting success on a dead hook.
     existing = _find_hook_entry(settings)
     if existing is not None:
-        if _hook_command_runnable(existing.get("command", "")):
+        changed = False
+        if not _hook_command_runnable(existing.get("command", "")):
+            old_command = existing.get("command", "")
+            existing["command"] = hook_command
+            logger.info(
+                "Repairing stale hook command: %r -> %r", old_command, hook_command
+            )
+            print(f"Repairing stale hook path: {old_command} -> {hook_command}")
+            changed = True
+        # An older install wrote a 5 s timeout; raise it (an absent key means
+        # Claude Code's own, longer default — leave that alone).
+        old_timeout = existing.get("timeout")
+        if (
+            isinstance(old_timeout, (int, float))
+            and old_timeout < SESSION_START_HOOK_TIMEOUT
+        ):
+            existing["timeout"] = SESSION_START_HOOK_TIMEOUT
+            print(
+                f"Raising hook timeout: {old_timeout}s -> {SESSION_START_HOOK_TIMEOUT}s"
+            )
+            changed = True
+        if not changed:
             logger.info("Hook already installed in %s", settings_file)
             print(f"Hook already installed in {settings_file}")
             return 0
-        old_command = existing.get("command", "")
-        existing["command"] = hook_command
-        logger.info("Repairing stale hook command: %r -> %r", old_command, hook_command)
-        print(f"Repairing stale hook path: {old_command} -> {hook_command}")
     else:
-        hook_config = {"type": "command", "command": hook_command, "timeout": 5}
+        hook_config = {
+            "type": "command",
+            "command": hook_command,
+            "timeout": SESSION_START_HOOK_TIMEOUT,
+        }
         logger.info("Installing hook command: %s", hook_command)
 
         # Install the hook

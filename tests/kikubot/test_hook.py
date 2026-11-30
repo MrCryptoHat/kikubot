@@ -192,6 +192,53 @@ class TestInstallHookRepair:
         assert hook._install_hook() == 0
         assert f.read_text() == before
 
+    def test_short_timeout_of_an_older_install_is_raised(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A 5 s timeout cancelled a hook slowed by load, and its output — the
+        session's brief and the topic's /role — never reached the session."""
+        exe = tmp_path / "bin" / "kikubot"
+        exe.parent.mkdir()
+        exe.write_text("#!/bin/sh\n")
+        f = tmp_path / "settings.json"
+        f.write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {
+                                "hooks": [
+                                    {
+                                        "type": "command",
+                                        "command": f"{exe} hook",
+                                        "timeout": 5,
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            )
+        )
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        assert hook._install_hook() == 0
+        (entry,) = json.loads(f.read_text())["hooks"]["SessionStart"][0]["hooks"]
+        assert entry == {
+            "type": "command",
+            "command": f"{exe} hook",
+            "timeout": hook.SESSION_START_HOOK_TIMEOUT,
+        }
+
+    def test_fresh_install_gets_the_long_timeout(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        monkeypatch.setattr(hook, "_find_kikubot_path", lambda: "/venv/bin/kikubot")
+        assert hook._install_hook() == 0
+        saved = json.loads((tmp_path / "settings.json").read_text())
+        (entry,) = saved["hooks"]["SessionStart"][0]["hooks"]
+        assert entry["timeout"] == hook.SESSION_START_HOOK_TIMEOUT
+
 
 class TestUninstallHook:
     def test_removes_entry_and_preserves_other_hooks(
