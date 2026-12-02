@@ -1,8 +1,10 @@
-"""Media handlers — photo, document, video and voice message processing.
+"""Media handlers — photo, document, video, voice and location messages.
 
 Downloads media and forwards file paths or transcribed text to Claude
 Code via tmux. A video is handed over as stills plus its speech as text
-(``video``): the agent can't play it, and its sandbox has no ffmpeg.
+(``video``): the agent can't play it, and its sandbox has no ffmpeg. A
+shared location or place goes over as one text line with its coordinates
+(``location_text``).
 Rejects oversized files up front (Telegram caps bot `getFile` downloads
 at 20 MB) with a clear message instead of a silent failure, and flags
 compressed archives so the agent knows to unpack them.
@@ -11,9 +13,10 @@ compressed archives so the agent knows to unpack them.
 from datetime import timedelta
 import logging
 import time
+import unicodedata
 from pathlib import Path, PurePosixPath
 
-from telegram import Update
+from telegram import Location, Update, Venue
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
@@ -715,3 +718,93 @@ async def video_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
         return
     await safe_reply(update.message, tr("media.video_sent", frames=frames))
+
+
+# A place's name and address come from the sender's client and are typed into
+# the agent's prompt: one line, no control characters, a bounded length.
+_PLACE_FIELD_MAX = 200
+
+
+def _place_field(raw: str | None) -> str:
+    text = "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
+        for ch in raw or ""
+    )
+    text = " ".join(text.split())
+    if len(text) > _PLACE_FIELD_MAX:
+        text = text[: _PLACE_FIELD_MAX - 1] + "…"
+    return text
+
+
+def location_text(location: Location, venue: Venue | None = None) -> str:
+    """The line an agent gets for a shared location or place.
+
+    ``(location shared: 31.230416, 121.473701 — https://maps.google.com/?q=…)``,
+    led by the place's name and address for a venue, with the accuracy when
+    Telegram gives one. A live location says that only its first point is
+    forwarded: Telegram moves it by editing the message, and the bot doesn't
+    subscribe to edits (``allowed_updates`` in ``main``).
+    """
+    lat = f"{location.latitude:.6f}"
+    lon = f"{location.longitude:.6f}"
+    where = f"{lat}, {lon}"
+    if location.horizontal_accuracy:
+        where += f" (±{round(location.horizontal_accuracy)} m)"
+    parts: list[str] = []
+    if venue is not None:
+        place = ", ".join(
+            f for f in (_place_field(venue.title), _place_field(venue.address)) if f
+        )
+        if place:
+            parts.append(place)
+    parts += [where, f"https://maps.google.com/?q={lat},{lon}"]
+    text = "(location shared: " + " — ".join(parts)
+    if location.live_period:
+        text += "; a live location, only its first point is forwarded"
+    return text + ")"
+
+
+async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle a shared location or place: forward its coordinates as text."""
+    cancel_pending_naming(context.user_data, get_thread_id(update))
+    user = effective_user(update)
+    if not user or not is_user_allowed(user.id):
+        if update.message:
+            await safe_reply(
+                update.message,
+                not_authorized_text(user.id if user else None),
+            )
+        return
+
+    message = update.message
+    if not message or not message.location:
+        return
+
+    chat = message.chat
+    thread_id = get_thread_id(update)
+    if chat.type in ("group", "supergroup") and thread_id is not None:
+        session_manager.set_group_chat_id(user.id, thread_id, chat.id)
+
+    wid, err = await _validate_media_context(update, user.id, thread_id)
+    if err or not wid:
+        return
+
+    # Same pre-send pipeline as typed text: an open AskUserQuestion takes it
+    # in its text option, any other widget blocks it.
+    status, detail = await deliver_user_text(
+        user.id,
+        thread_id,
+        wid,
+        location_text(message.location, message.venue),
+        ack_chat_id=chat.id,
+        ack_message_id=message.message_id,
+    )
+    if status in ("routed", "sent"):
+        if status == "routed":
+            await refresh_after_answer(context.bot, user.id, wid, thread_id)
+        await safe_reply(message, tr("media.location_sent"))
+        return
+    if status in ("blocked_no_text_option", "blocked_widget"):
+        await safe_reply(message, tr("media.location_blocked"))
+        return
+    await report_delivery_failure(context.bot, message, user.id, thread_id, wid, detail)

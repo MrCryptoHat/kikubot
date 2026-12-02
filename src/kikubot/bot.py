@@ -121,6 +121,7 @@ from .handlers.interactive_ui import (
 )
 from .handlers.media import (
     document_handler,
+    location_handler,
     photo_handler,
     video_handler,
     voice_handler,
@@ -1661,6 +1662,8 @@ def create_bot() -> Application:
     application.add_handler(
         MessageHandler(filters.VIDEO | filters.VIDEO_NOTE, video_handler)
     )
+    # A venue (a chosen place) carries a location too, so this covers both.
+    application.add_handler(MessageHandler(filters.LOCATION, location_handler))
     # Bot API 10.1 rich messages (client-composed tables/headings): PTB doesn't
     # parse them, message.text is None — MUST precede the unsupported catch-all
     # or they bounce with «stickers can't be forwarded».

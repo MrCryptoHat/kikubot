@@ -183,6 +183,7 @@ _MACHINE_TEXT_PREFIXES = (
     "[image:",
     "[request interrupted",
     "(image attached:",
+    "(location shared:",
     "(send file:",
     "caveat: the messages below",
 )
