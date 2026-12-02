@@ -66,12 +66,14 @@ forward (a report, an export, a full-resolution image).
 inline like a phone photo (Telegram recompresses it). JPEG, PNG or WebP up \
 to 10 MB; anything else arrives as a document instead. Consecutive photo \
 markers arrive as one album.
-Several markers in one reply send several files. Naming a path without the \
+Several markers in one reply send several files; one marker per file — pick \
+the one that fits, never both for the same file. Naming a path without the \
 marker ("saved it to /tmp/out.pdf") sends nothing.
 
 What breaks it:
 - A relative path, a `~` shortcut, or backticks/quotes around the path — the \
 path is taken verbatim and must be absolute and readable by the kikubot process.
+- A marker inside backticks or a code block — it is shown as text, not sent.
 - A file deleted before the reply lands (write it somewhere durable, not a \
 temp file you clean up in the same turn).
 - Over 50 MB: that is Telegram's cap on a bot upload."""

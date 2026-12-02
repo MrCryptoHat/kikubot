@@ -13,6 +13,10 @@ gets an in-topic notice, and a photo Telegram won't take (wrong type, over
 10 MB, odd dimensions) goes out as a document instead. Consecutive photo
 markers go out as one album (up to ten per album).
 
+A marker inside backticks or a code block is quoted, not given: an agent
+explaining the protocol writes `` `(send file: …)` `` and must not trigger an
+upload or a «nothing at that path» notice. Such a marker stays in the text.
+
 Key function: ``deliver_markers(bot, chat_id, wid, text, **send_kwargs)`` →
 the text with its markers removed.
 """
@@ -33,7 +37,11 @@ from .message_sender import safe_send, send_document, send_photo
 logger = logging.getLogger(__name__)
 
 MARKER_RE = re.compile(r"\(send (file|photo): ([^)]+)\)")
-_STRIP_RE = re.compile(r"\(send (?:file|photo): [^)]+\)\s*")
+# A fence line: up to three spaces, then three or more backticks or tildes.
+_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# An inline code span on one line: a backtick run closed by a run of the same
+# length (CommonMark's rule, without spans across lines).
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)")
 
 # What Telegram's sendPhoto takes: JPEG/PNG/WebP up to 10 MB. Anything else
 # under a photo marker is sent as a document rather than refused.
@@ -42,12 +50,62 @@ PHOTO_MAX_BYTES = 10 * 1024 * 1024
 ALBUM_MAX = 10
 
 
+def _code_ranges(text: str) -> list[tuple[int, int]]:
+    """``[start, end)`` spans of fenced blocks and inline code in ``text``.
+
+    An unclosed fence runs to the end, as Markdown renders it.
+    """
+    ranges: list[tuple[int, int]] = []
+    fence: tuple[str, int, int] | None = None  # (char, length, start)
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        m = _FENCE_RE.match(line)
+        if fence is None:
+            if m:
+                fence = (m.group(1)[0], len(m.group(1)), pos)
+        elif (
+            m
+            and m.group(1)[0] == fence[0]
+            and len(m.group(1)) >= fence[1]
+            and not line[m.end() :].strip()
+        ):
+            ranges.append((fence[2], pos + len(line)))
+            fence = None
+        pos += len(line)
+    if fence is not None:
+        ranges.append((fence[2], len(text)))
+    fences = list(ranges)
+    for m in _INLINE_CODE_RE.finditer(text):
+        if not any(a <= m.start() < b for a, b in fences):
+            ranges.append((m.start(), m.end()))
+    return ranges
+
+
+def _live_markers(text: str) -> list[re.Match[str]]:
+    """The markers to act on: every one outside code."""
+    code = _code_ranges(text)
+    return [
+        m
+        for m in MARKER_RE.finditer(text)
+        if not any(a <= m.start() < b for a, b in code)
+    ]
+
+
 def has_markers(text: str) -> bool:
-    return MARKER_RE.search(text) is not None
+    return bool(_live_markers(text))
 
 
 def strip_markers(text: str) -> str:
-    return _STRIP_RE.sub("", text).strip()
+    """``text`` without its live markers (and the whitespace after each)."""
+    out: list[str] = []
+    pos = 0
+    for m in _live_markers(text):
+        out.append(text[pos : m.start()])
+        pos = m.end()
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+    out.append(text[pos:])
+    return "".join(out).strip()
 
 
 def _photo_ok(path: Path) -> bool:
@@ -96,8 +154,8 @@ async def deliver_markers(
             await _send_photos(bot, chat_id, list(pending_photos), **send_kwargs)
             pending_photos.clear()
 
-    for kind, raw_path in MARKER_RE.findall(text):
-        raw = raw_path.strip()
+    for marker in _live_markers(text):
+        kind, raw = marker.group(1), marker.group(2).strip()
         resolved = session_manager.resolve_agent_file_path(wid, raw)
         if resolved is None:
             logger.warning(

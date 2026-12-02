@@ -152,6 +152,43 @@ class TestDeliverMarkers:
         assert calls.log[0][0] == "notice"
 
 
+class TestQuotedMarkers:
+    """A marker in code is an example the agent is showing, not a send."""
+
+    async def test_inline_code_is_shown_not_sent(self, tmp_path: Path) -> None:
+        calls = _Calls()
+        text = "Use `(send file: путь)` for a document."
+        rest = await _deliver(tmp_path, text, calls)
+        assert calls.log == []
+        assert rest == text
+
+    async def test_fenced_block_is_shown_not_sent(self, tmp_path: Path) -> None:
+        f = _img(tmp_path, "a.png")
+        calls = _Calls()
+        text = f"Like this:\n```\n(send photo: {f})\n```\nand now for real:\n(send photo: {f})"
+        rest = await _deliver(tmp_path, text, calls)
+        assert calls.log == [("photo", 1, 42)]
+        assert rest == f"Like this:\n```\n(send photo: {f})\n```\nand now for real:"
+
+    async def test_unclosed_fence_runs_to_the_end(self, tmp_path: Path) -> None:
+        f = _img(tmp_path, "a.png")
+        calls = _Calls()
+        await _deliver(tmp_path, f"~~~\n(send file: {f})", calls)
+        assert calls.log == []
+
+    async def test_backticked_path_is_still_a_marker(self, tmp_path: Path) -> None:
+        # The brief warns against this: the marker counts, the path doesn't
+        # resolve, and the agent hears about it instead of nothing happening.
+        calls = _Calls()
+        await _deliver(tmp_path, "(send file: `/nowhere/x.pdf`)", calls)
+        assert [entry[0] for entry in calls.log] == ["notice"]
+
+    def test_double_backtick_span_and_unpaired_backtick(self) -> None:
+        assert not send_markers.has_markers("``(send file: /x)``")
+        # A lone backtick opens nothing: the marker after it is live.
+        assert send_markers.has_markers("it`s here (send file: /x)")
+
+
 class TestHelpers:
     def test_has_and_strip(self) -> None:
         text = "a (send photo: /x.png) b (send file: /y.pdf)"

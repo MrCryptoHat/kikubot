@@ -97,8 +97,9 @@ So the contract is small, but strict:
    absolute, under /workspace, under 50 MB, and the file must still exist.
    kikubot uploads it as a document and strips the marker. For an image to look
    at in the chat, `(send photo: /workspace/<path>)` shows it inline instead
-   (JPEG, PNG or WebP up to 10 MB; Telegram recompresses it). Naming a path
-   without a marker sends nothing.' \
+   (JPEG, PNG or WebP up to 10 MB; Telegram recompresses it). One marker per
+   file. A marker inside backticks or a code block is shown, not sent. Naming
+   a path without a marker sends nothing.' \
      '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
    ```
 
