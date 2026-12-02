@@ -27,6 +27,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import inbound_order
+
 logger = logging.getLogger(__name__)
 
 # Telegram delivers an album's items within a few hundred ms of each other.
@@ -52,6 +54,9 @@ class _Album:
     deliver: DeliverCallback | None = None
     opened: float = field(default_factory=time.monotonic)
     timer: asyncio.Task[None] | None = None
+    # The place in the topic's line of the item that opened the album: the
+    # album goes out in it, and messages sent after the album wait for it.
+    turn: inbound_order.Turn | None = None
 
 
 _albums: dict[AlbumKey, _Album] = {}
@@ -59,7 +64,9 @@ _albums: dict[AlbumKey, _Album] = {}
 
 def open_item(key: AlbumKey, message_id: int) -> None:
     """Reserve this item's place: the album won't go out until it's closed."""
-    album = _albums.setdefault(key, _Album())
+    album = _albums.get(key)
+    if album is None:
+        album = _albums[key] = _Album(turn=inbound_order.hand_over())
     album.items.setdefault(message_id, _Item())
     if album.timer is not None:
         album.timer.cancel()
@@ -101,9 +108,16 @@ async def _flush_later(key: AlbumKey, album: _Album) -> None:
     except asyncio.CancelledError:
         return
     if _albums.get(key) is not album:
+        if album.turn is not None:
+            album.turn.release()
         return
     _albums.pop(key, None)
-    await _send(key, album)
+    try:
+        with inbound_order.acting_as(album.turn):
+            await _send(key, album)
+    finally:
+        if album.turn is not None:
+            album.turn.release()
 
 
 async def _send(key: AlbumKey, album: _Album) -> None:

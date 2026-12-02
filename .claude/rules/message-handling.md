@@ -23,6 +23,12 @@ A paste over 4096 chars is split by the Telegram *client* into several messages,
 
 Telegram sends an album as one message per item sharing a `media_group_id`; forwarded one by one, the first item started a turn and the rest queued as separate prompts, the caption riding on one of them. The photo/document handlers instead open a slot per item **before** downloading and close it after (a slow download holds the album, isn't cut off), and once every slot is closed and `QUIET_SEC` passes the album goes out as ONE prompt: captions first, then every attachment line, in `message_id` order, one ack. Only messages with a `media_group_id` wait — a single photo/file has zero added latency (same reasoning as coalescing). A `native_image_input` runtime (Codex) keeps per-image delivery: its composer attaches one image per submit.
 
+## Inbound order — a topic's messages reach the agent as sent (`handlers/inbound_order.py`)
+
+Each message runs its own handler, and the work before the pane write varies: transcription, downloads. Without a line per topic, a quick message overtook a slower one sent before it (a text passed a voice note; a short voice note passed a long one). The mechanism is in the module docstring. What breaks it silently:
+- **A new handler that delivers a user message to the agent must be `@inbound_order.in_line`.** The place is taken before the first await. `deliver_user_text` waits for it; a path that writes the pane some other way (codex's composer) calls `wait_turn()` itself.
+- **A buffer that delivers after its handler returns** (album, split paste) takes the place with `hand_over()`. It delivers under `acting_as(turn)` and releases it in `finally`. If it never releases, every later message of the topic waits out `WAIT_CAP_SEC`.
+
 ## Inbound video (`video.py`, `handlers/media.video_handler`)
 
 Agent CLIs can't play video and a docker agent's container has no ffmpeg, so the BOT cuts it up on the host: up to `video.MAX_FRAMES` stills spread over the clip (saved beside the video, under the agent-visible inbox for docker bindings) plus the audio track through the voice transcriber. The agent gets the video path, one `(video frame at m:ss: …)` line per still and a `(said in the video: "…")` line. Covers videos, round video notes, videos inside albums and a video sent as a file (`video/*` mime). Every step degrades to fewer lines, never to a lost message: no ffmpeg → the file alone, no key / silent clip → a line saying so.

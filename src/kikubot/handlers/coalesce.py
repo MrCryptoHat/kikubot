@@ -27,6 +27,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from . import inbound_order
+
 logger = logging.getLogger(__name__)
 
 # A fragment this long or longer is treated as "more may follow". Telegram's
@@ -51,6 +53,8 @@ class _Buffer:
     parts: list[tuple[int, str]] = field(default_factory=list)  # (message_id, text)
     flush_cb: FlushCallback | None = None
     timer: asyncio.Task[None] | None = None
+    # The first fragment's place in the topic's line: the paste goes out in it.
+    turn: inbound_order.Turn | None = None
 
 
 _buffers: dict[QueueKey, _Buffer] = {}
@@ -91,7 +95,7 @@ async def coalesce_text(
             return
 
         if buf is None:
-            buf = _Buffer()
+            buf = _Buffer(turn=inbound_order.hand_over())
             _buffers[key] = buf
             logger.info(
                 "Coalescing split paste (user=%d, thread=%d): first fragment %d chars",
@@ -144,15 +148,22 @@ async def _flush_locked(key: QueueKey) -> None:
     # a trace (it did, a single 3900-char message, 2026-11).
     if timer is not None and timer is not asyncio.current_task():
         timer.cancel()
-    if buf.flush_cb is None:
-        return
-    buf.parts.sort(key=lambda p: p[0])
-    assembled = "".join(text for _, text in buf.parts)
-    if len(buf.parts) > 1:
-        logger.info(
-            "Coalesced %d fragments → %d chars for %s",
-            len(buf.parts),
-            len(assembled),
-            key,
-        )
-    await buf.flush_cb(assembled)
+    try:
+        if buf.flush_cb is None:
+            return
+        buf.parts.sort(key=lambda p: p[0])
+        assembled = "".join(text for _, text in buf.parts)
+        if len(buf.parts) > 1:
+            logger.info(
+                "Coalesced %d fragments → %d chars for %s",
+                len(buf.parts),
+                len(assembled),
+                key,
+            )
+        # The tail's handler (or the timer) runs this; the paste goes out in
+        # the first fragment's place, which every later message waits behind.
+        with inbound_order.acting_as(buf.turn):
+            await buf.flush_cb(assembled)
+    finally:
+        if buf.turn is not None:
+            buf.turn.release()

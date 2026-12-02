@@ -24,6 +24,7 @@ from telegram.ext import ContextTypes
 from . import (
     album,
     effective_user,
+    inbound_order,
     get_thread_id,
     is_user_allowed,
     not_authorized_text,
@@ -258,6 +259,7 @@ def _album_deliverer(
     return deliver
 
 
+@inbound_order.in_line
 async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle photos sent by the user: download and forward path to Claude Code."""
     # A photo/voice message means the user moved on from a pending ➕
@@ -325,6 +327,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         # workspace, unlike the text marker below, which codex can't open).
         # Widget guard first: typing a path into an open menu would filter/pick
         # it. The file is already saved; only delivery waits.
+        await inbound_order.wait_turn()
         pane = await session_manager.capture_pane(wid)
         if pane and is_interactive_ui(pane):
             await safe_reply(update.message, tr("media.blocked_widget"))
@@ -372,6 +375,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await safe_reply(update.message, tr("media.image_sent"))
 
 
+@inbound_order.in_line
 async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle documents sent by the user: download and forward path to Claude Code."""
     # A photo/voice message means the user moved on from a pending ➕
@@ -486,6 +490,7 @@ async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 MAX_VOICE_TRANSCRIBE_SEC = 15 * 60
 
 
+@inbound_order.in_line
 async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle voice messages: transcribe via OpenAI and forward text to Claude Code."""
     # A photo/voice message means the user moved on from a pending ➕
@@ -546,6 +551,8 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await safe_reply(update.message, tr("media.transcribe_failed", err=e))
         return
 
+    # The pin decision reads the pane: let earlier messages land on it first.
+    await inbound_order.wait_turn()
     await update.message.chat.send_action(ChatAction.TYPING)
 
     # Task-pin (/pin): decide on the PRE-send pane; the pin itself goes on
@@ -640,6 +647,7 @@ async def _video_speech(host_path: Path) -> str:
     return f'(said in the video: "{text}")'
 
 
+@inbound_order.in_line
 async def video_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle a video or a round video note: download, cut into stills plus
     speech-as-text, forward to the agent (as part of its album, if any)."""
@@ -764,6 +772,7 @@ def location_text(location: Location, venue: Venue | None = None) -> str:
     return text + ")"
 
 
+@inbound_order.in_line
 async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle a shared location or place: forward its coordinates as text."""
     cancel_pending_naming(context.user_data, get_thread_id(update))

@@ -56,7 +56,7 @@ from .handlers.delivery import (
     report_delivery_failure,
 )
 from .handlers.callbacks import callback_handler
-from .handlers import poll_buttons
+from .handlers import inbound_order, poll_buttons
 from .handlers.ask_answer import answer_command
 from .handlers.ask_answer import error_text as ask_error_text
 from .handlers.inline_status import inline_status_handler
@@ -210,6 +210,7 @@ def _topic_name_from_root(message: object) -> str | None:
     return name or None
 
 
+@inbound_order.in_line
 async def text_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -456,6 +457,10 @@ async def _forward_text_to_agent(
     """
     if update.message is None:
         return
+
+    # Earlier messages of this topic first (a voice note still transcribing):
+    # the pin and widget checks below must see the pane they left behind.
+    await inbound_order.wait_turn()
 
     # Bound topic — stale-check then forward. Branch by binding type:
     # docker bindings have no tmux window to look up; calling
