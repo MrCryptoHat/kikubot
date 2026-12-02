@@ -185,6 +185,7 @@ _MACHINE_TEXT_PREFIXES = (
     "(image attached:",
     "(location shared:",
     "(send file:",
+    "(send photo:",
     "caveat: the messages below",
 )
 

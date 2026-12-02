@@ -28,6 +28,7 @@ from telegram.error import BadRequest, NetworkError, RetryAfter
 from ..markdown_v2 import convert_markdown
 from ..rich_message import normalize_line_breaks, normalize_tables
 from ..transcript_parser import TranscriptParser
+from ..utils import regular_opener
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +273,9 @@ async def send_document(
     if filename is None:
         filename = os.path.basename(file_path)
     try:
-        with open(file_path, "rb") as f:
+        # An agent's file: a FIFO swapped in after the isfile check must not
+        # hang the bot (regular_opener refuses anything but a regular file).
+        with open(file_path, "rb", opener=regular_opener) as f:
             return await bot.send_document(
                 chat_id=chat_id,
                 document=f,

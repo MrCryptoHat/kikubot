@@ -144,6 +144,7 @@ from .handlers.diff_view import capture_and_send as capture_and_send_diffs
 from .runtimes import get_runtime
 from .handlers.provisioning import wait_for_topic
 from .handlers import quiet_turn
+from .handlers import send_markers
 from .handlers.reaction_confirm import handle_message_reaction
 from .handlers.task_pin import (
     pin_task_message,
@@ -1170,58 +1171,25 @@ async def handle_new_message(msg: NewMessage, bot: Bot) -> None:
         if not config.show_thinking and msg.content_type == "thinking":
             continue
 
-        # Detect (send file: /path) pattern in assistant text and send as document
-        if msg.content_type == "text" and msg.role == "assistant":
-            file_matches = re.findall(r"\(send file: ([^)]+)\)", msg.text)
-            if file_matches:
-                from .handlers.message_sender import send_document
-
-                chat_id = session_manager.resolve_chat_id(user_id, thread_id)
-                send_kwargs = {}
-                if thread_id is not None:
-                    send_kwargs["message_thread_id"] = thread_id
-                # A marker that resolves to nothing must NOT fail silently:
-                # the agent's own text already claims the file was sent, so a
-                # quiet `continue` leaves the user waiting for an attachment
-                # that will never come (and the agent unaware it must retry).
-                # Both dead ends — whitelist rejection and a path that isn't a
-                # file (typo, backticks, relative path, temp file already
-                # cleaned up) — are logged AND reported in-topic.
-                for fpath in file_matches:
-                    raw = fpath.strip()
-                    resolved = session_manager.resolve_agent_file_path(wid, raw)
-                    if resolved is None:
-                        logger.warning(
-                            "send-file rejected (binding=%s, path=%r) — "
-                            "outside /workspace whitelist or unknown agent",
-                            wid,
-                            raw,
-                        )
-                        await safe_send(
-                            bot,
-                            chat_id,
-                            i18n.tr("bot.send_file_rejected", path=raw),
-                            **send_kwargs,
-                        )
-                        continue
-                    if resolved.is_file():
-                        await send_document(bot, chat_id, str(resolved), **send_kwargs)
-                    else:
-                        logger.warning(
-                            "send-file missing (binding=%s, path=%r, resolved=%s)",
-                            wid,
-                            raw,
-                            resolved,
-                        )
-                        await safe_send(
-                            bot,
-                            chat_id,
-                            i18n.tr("bot.send_file_missing", path=raw),
-                            **send_kwargs,
-                        )
-                msg.text = re.sub(r"\(send file: [^)]+\)\s*", "", msg.text).strip()
-                if not msg.text:
-                    continue
+        # `(send file: …)` / `(send photo: …)` in the agent's text: upload each
+        # file, strip the markers (handlers/send_markers.py).
+        if (
+            msg.content_type == "text"
+            and msg.role == "assistant"
+            and send_markers.has_markers(msg.text)
+        ):
+            send_kwargs = {}
+            if thread_id is not None:
+                send_kwargs["message_thread_id"] = thread_id
+            msg.text = await send_markers.deliver_markers(
+                bot,
+                session_manager.resolve_chat_id(user_id, thread_id),
+                wid,
+                msg.text,
+                **send_kwargs,
+            )
+            if not msg.text:
+                continue
 
         # A poll the agent wrote (numbered questions, lettered options):
         # buttons under the reply; the text itself stays as written.

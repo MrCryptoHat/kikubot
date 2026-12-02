@@ -2,7 +2,7 @@
 
 Called by Claude Code's SessionStart hook to maintain a window↔session
 mapping in <KIKUBOT_DIR>/session_map.json, and to hand the starting session
-kikubot's agent briefing (the `(send file: …)` protocol) as SessionStart
+kikubot's agent briefing (the `(send file: …)` / `(send photo: …)` protocol) as SessionStart
 context. On PreToolUse/PostToolUse of AskUserQuestion (registered only in the
 --settings file of the bot's own windows) it keeps the pending question in
 <KIKUBOT_DIR>/asks/<session_id>.json (see ask_state.py). Also provides `--install` to auto-configure the hook in Claude
@@ -56,21 +56,25 @@ _AGENT_BRIEF = """\
 [kikubot] Your replies are relayed to a Telegram topic; the person reading them \
 is on a phone.
 
-To DELIVER A FILE to that chat, put the marker `(send file: <absolute path>)` \
-in your reply text. kikubot uploads that file as a Telegram document and strips \
-the marker before showing the message, so write it on its own line and \
-describe the file in normal prose around it. Several markers in one reply \
-send several files. Naming a path without the marker ("saved it to \
-/tmp/out.pdf") sends nothing.
+To DELIVER A FILE to that chat, put a marker in your reply text; kikubot \
+uploads the file and strips the marker before showing the message, so write \
+it on its own line and describe the file in normal prose around it:
+- `(send file: <absolute path>)` — the file itself, as a Telegram document: \
+uncompressed, original name, any type. For a file to keep, open elsewhere or \
+forward (a report, an export, a full-resolution image).
+- `(send photo: <absolute path>)` — an image to LOOK AT in the chat, shown \
+inline like a phone photo (Telegram recompresses it). JPEG, PNG or WebP up \
+to 10 MB; anything else arrives as a document instead. Consecutive photo \
+markers arrive as one album.
+Several markers in one reply send several files. Naming a path without the \
+marker ("saved it to /tmp/out.pdf") sends nothing.
 
 What breaks it:
 - A relative path, a `~` shortcut, or backticks/quotes around the path — the \
 path is taken verbatim and must be absolute and readable by the kikubot process.
 - A file deleted before the reply lands (write it somewhere durable, not a \
 temp file you clean up in the same turn).
-- Over 50 MB: that is Telegram's cap on a bot upload.
-
-Everything, images included, arrives as an uncompressed document."""
+- Over 50 MB: that is Telegram's cap on a bot upload."""
 
 
 def _kikubot_tmux_session_name() -> str:

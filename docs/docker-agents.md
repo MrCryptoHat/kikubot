@@ -35,7 +35,7 @@ So the contract is small, but strict:
    command override exists.
 
 2. **The agent's working directory is `/workspace`**, bind-mounted from the
-   host. Hard expectation, not a convention: the `(send file: …)` path
+   host. Hard expectation, not a convention: the `(send file: …)` / `(send photo: …)` path
    whitelist accepts **only** `/workspace/*` from a docker agent, and inbound
    photos/documents are saved to `<workspace>/.inbox/` on the host and
    referenced as `/workspace/.inbox/...` in the marker.
@@ -85,9 +85,9 @@ So the contract is small, but strict:
    ```
 
    The host-side hook (`kikubot hook`) also briefs the starting session on the
-   `(send file: …)` protocol — nothing in Claude Code hints at that marker, so
-   an agent that was never told about it answers "I saved it to /tmp/report.pdf"
-   and no attachment is ever sent. A container hook is your own script, so add
+   `(send file: …)` / `(send photo: …)` protocol — nothing in Claude Code hints
+   at those markers, so an agent that was never told about them answers "I saved
+   it to /tmp/report.pdf" and no attachment is ever sent. A container hook is your own script, so add
    the same briefing to it — print it on stdout as SessionStart context (mind
    the `/workspace` whitelist, which is stricter than the host's):
 
@@ -95,8 +95,10 @@ So the contract is small, but strict:
    jq -n --arg ctx 'Your replies are relayed to a Telegram topic. To deliver a
    file, put the marker `(send file: /workspace/<path>)` in your reply text —
    absolute, under /workspace, under 50 MB, and the file must still exist.
-   kikubot uploads it as a document and strips the marker. Naming a path without
-   the marker sends nothing.' \
+   kikubot uploads it as a document and strips the marker. For an image to look
+   at in the chat, `(send photo: /workspace/<path>)` shows it inline instead
+   (JPEG, PNG or WebP up to 10 MB; Telegram recompresses it). Naming a path
+   without a marker sends nothing.' \
      '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
    ```
 
