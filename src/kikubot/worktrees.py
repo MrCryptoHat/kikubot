@@ -144,8 +144,17 @@ def is_git_repo(path: Path | None) -> bool:
     decides whether the 🌳 panel button is even offered. Worktrees carry a
     ``.git`` *file* (a gitdir pointer), plain repos a directory; ``.exists()``
     catches both. None / non-existent → False.
+
+    An unreachable folder is False too: a network mount mid-remount answers
+    ENOTCONN, which ``exists()`` raises rather than swallows — and this gate
+    runs on every agent panel and status build.
     """
-    return bool(path) and (path / ".git").exists()
+    if not path:
+        return False
+    try:
+        return (path / ".git").exists()
+    except OSError:
+        return False
 
 
 def agent_name(repo_name: str, task_title: str) -> str:

@@ -67,6 +67,18 @@ class TestIsGitRepo:
     def test_none_is_not_repo(self):
         assert is_git_repo(None) is False
 
+    def test_unreachable_folder_is_not_repo(self, tmp_path, monkeypatch):
+        # A FUSE mount mid-remount: stat raises ENOTCONN, which Path.exists()
+        # does not swallow. The panel must build, not crash.
+        import errno
+        from pathlib import Path
+
+        def _stat(self, *a, **kw):
+            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+
+        monkeypatch.setattr(Path, "stat", _stat)
+        assert is_git_repo(tmp_path) is False
+
 
 # ── session_manager wrappers ──────────────────────────────────────────────
 
