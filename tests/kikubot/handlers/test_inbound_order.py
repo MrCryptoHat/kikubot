@@ -241,6 +241,7 @@ async def test_a_full_width_paste_flushed_by_the_timer_keeps_its_place() -> None
         ("kikubot.handlers.media", "voice_handler"),
         ("kikubot.handlers.media", "video_handler"),
         ("kikubot.handlers.media", "location_handler"),
+        ("kikubot.handlers.media", "shared_item_handler"),
     ],
 )
 def test_every_message_handler_stands_in_line(module: str, name: str) -> None:

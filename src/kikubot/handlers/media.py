@@ -1,10 +1,12 @@
-"""Media handlers — photo, document, video, voice and location messages.
+"""Media handlers — every kind of message a user can send that isn't text.
 
 Downloads media and forwards file paths or transcribed text to Claude
-Code via tmux. A video is handed over as stills plus its speech as text
-(``video``): the agent can't play it, and its sandbox has no ffmpeg. A
-shared location or place goes over as one text line with its coordinates
-(``location_text``).
+Code via tmux. A document or an audio file goes over as its path. A video
+is handed over as stills plus its speech as text (``video``): the agent
+can't play it, and its sandbox has no ffmpeg. A shared location or place,
+a contact, a poll, a checklist or a dice roll goes over as text
+(``location_text``, ``contact_text``…); a sticker as its emoji plus its
+picture (``shared_item_handler``).
 Rejects oversized files up front (Telegram caps bot `getFile` downloads
 at 20 MB) with a clear message instead of a silent failure, and flags
 compressed archives so the agent knows to unpack them.
@@ -12,11 +14,21 @@ compressed archives so the agent knows to unpack them.
 
 from datetime import timedelta
 import logging
+import mimetypes
 import time
 import unicodedata
 from pathlib import Path, PurePosixPath
 
-from telegram import Location, Update, Venue
+from telegram import (
+    Checklist,
+    Contact,
+    Dice,
+    Location,
+    Poll,
+    Sticker,
+    Update,
+    Venue,
+)
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
@@ -377,7 +389,12 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 @inbound_order.in_line
 async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle documents sent by the user: download and forward path to Claude Code."""
+    """Handle a document or an audio file: download it, forward its path.
+
+    An audio file (an .m4a or .mp3 Telegram shows with a player) goes over
+    as a file, not transcribed: it's material for the agent, often longer
+    than a voice note, and the agent decides what to do with it.
+    """
     # A photo/voice message means the user moved on from a pending ➕
     # "name your agent" step: it reaches the agent directly, so leaving
     # the step armed would turn their next TYPED message into an agent.
@@ -391,7 +408,10 @@ async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             )
         return
 
-    if not update.message or not update.message.document:
+    if not update.message:
+        return
+    doc = update.message.document or update.message.audio
+    if doc is None:
         return
 
     chat = update.message.chat
@@ -403,8 +423,6 @@ async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if err or not wid:
         return
 
-    doc = update.message.document
-
     if doc.file_size and doc.file_size > _TG_DOWNLOAD_LIMIT_BYTES:
         mb = round(doc.file_size / 1024 / 1024)
         await safe_reply(
@@ -413,8 +431,12 @@ async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         return
 
-    raw_name = doc.file_name or f"file_{doc.file_unique_id}"
-    original_name = _safe_filename_component(raw_name) or f"file_{doc.file_unique_id}"
+    # A nameless file (audio often is) keeps its type in the extension, so
+    # the agent can tell an .m4a from a .pdf without opening it.
+    unnamed = f"file_{doc.file_unique_id}" + (
+        mimetypes.guess_extension(doc.mime_type or "") or ""
+    )
+    original_name = _safe_filename_component(doc.file_name or "") or unnamed
     filename = f"{int(time.time())}_{original_name}"
     host_path, marker_path = _inbound_save_path(wid, filename, _FILES_DIR)
     is_archive = _is_archive(original_name)
@@ -728,19 +750,23 @@ async def video_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await safe_reply(update.message, tr("media.video_sent", frames=frames))
 
 
-# A place's name and address come from the sender's client and are typed into
-# the agent's prompt: one line, no control characters, a bounded length.
-_PLACE_FIELD_MAX = 200
+# --- Things that reach the agent as text: a location, a contact, a poll… ---
+
+# Every field below comes from the sender's client and is typed into the
+# agent's prompt: one line, no control characters, a bounded length.
+_FIELD_MAX = 200
+# Telegram's own caps: a poll question up to 300 chars, an option up to 100.
+_POLL_QUESTION_MAX = 300
 
 
-def _place_field(raw: str | None) -> str:
+def _one_line(raw: str | None, limit: int = _FIELD_MAX) -> str:
     text = "".join(
         " " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch
         for ch in raw or ""
     )
     text = " ".join(text.split())
-    if len(text) > _PLACE_FIELD_MAX:
-        text = text[: _PLACE_FIELD_MAX - 1] + "…"
+    if len(text) > limit:
+        text = text[: limit - 1] + "…"
     return text
 
 
@@ -761,7 +787,7 @@ def location_text(location: Location, venue: Venue | None = None) -> str:
     parts: list[str] = []
     if venue is not None:
         place = ", ".join(
-            f for f in (_place_field(venue.title), _place_field(venue.address)) if f
+            f for f in (_one_line(venue.title), _one_line(venue.address)) if f
         )
         if place:
             parts.append(place)
@@ -772,9 +798,119 @@ def location_text(location: Location, venue: Venue | None = None) -> str:
     return text + ")"
 
 
-@inbound_order.in_line
-async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle a shared location or place: forward its coordinates as text."""
+def contact_text(contact: Contact) -> str:
+    """``(contact shared: Ann Lee — +15550100)``. The vCard stays behind:
+    a name and a number are what the agent can act on."""
+    name = _one_line(" ".join(p for p in (contact.first_name, contact.last_name) if p))
+    parts = [p for p in (name, _one_line(contact.phone_number)) if p]
+    return "(contact shared: " + " — ".join(parts) + ")"
+
+
+def poll_text(poll: Poll) -> str:
+    """``(poll shared: Where to eat? — options: Cafe; Home)``, a quiz named so."""
+    kind = "quiz" if poll.type == Poll.QUIZ else "poll"
+    options = "; ".join(_one_line(o.text) for o in poll.options)
+    text = (
+        f"({kind} shared: {_one_line(poll.question, _POLL_QUESTION_MAX)}"
+        f" — options: {options}"
+    )
+    if poll.allows_multiple_answers:
+        text += "; several answers allowed"
+    return text + ")"
+
+
+def checklist_text(checklist: Checklist) -> str:
+    """The checklist's title, then one ``- [x] task`` line per task."""
+    lines = [f"(checklist shared: {_one_line(checklist.title)})"]
+    for task in checklist.tasks:
+        # An open task carries completion_date 0, which PTB turns into the
+        # epoch, not None: who completed it is the reliable sign.
+        done = task.completed_by_user is not None or task.completed_by_chat is not None
+        lines.append(f"- [{'x' if done else ' '}] {_one_line(task.text)}")
+    return "\n".join(lines)
+
+
+def dice_text(dice: Dice) -> str:
+    """``(dice sent: 🎲 — it landed on 4)``."""
+    return f"(dice sent: {_one_line(dice.emoji)} — it landed on {dice.value})"
+
+
+def sticker_text(sticker: Sticker, image_marker: str | None) -> str:
+    """``(sticker sent: 😀 — image attached: <path>)``, either part dropped
+    when Telegram gives no emoji or the picture couldn't be fetched."""
+    parts = [p for p in (_one_line(sticker.emoji),) if p]
+    if image_marker:
+        parts.append(f"image attached: {image_marker}")
+    return "(sticker sent" + (": " + " — ".join(parts) if parts else "") + ")"
+
+
+_STICKER_IMAGE_SUFFIXES = (".webp", ".png", ".jpg", ".jpeg")
+
+
+async def _sticker_image(sticker: Sticker, wid: str) -> str | None:
+    """Save the sticker's picture where the agent reads it; its marker path.
+
+    A still sticker is a .webp the agent can look at. An animated or video
+    one isn't, so its preview frame stands in for it. None when there's no
+    picture or the download fails: the emoji still goes over.
+    """
+    source = sticker.thumbnail if sticker.is_animated or sticker.is_video else sticker
+    if source is None:
+        return None
+    try:
+        tg_file = await source.get_file()
+        suffix = PurePosixPath(tg_file.file_path or "").suffix.lower()
+        if suffix not in _STICKER_IMAGE_SUFFIXES:
+            suffix = ".webp"
+        filename = f"{int(time.time())}_sticker_{source.file_unique_id}{suffix}"
+        host_path, marker = _inbound_save_path(wid, filename, _IMAGES_DIR)
+        await tg_file.download_to_drive(host_path)
+    except TelegramError as e:
+        logger.warning("Failed to download a sticker's picture: %s", e)
+        return None
+    return marker
+
+
+async def _deliver_item(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    user_id: int,
+    thread_id: int | None,
+    wid: str,
+    text: str,
+    *,
+    sent_note: str,
+    blocked_note: str,
+) -> None:
+    """Deliver an item's text and answer the user per outcome."""
+    message = update.message
+    assert message is not None
+    # Same pre-send pipeline as typed text: an open AskUserQuestion takes it
+    # in its text option, any other widget blocks it.
+    status, detail = await deliver_user_text(
+        user_id,
+        thread_id,
+        wid,
+        text,
+        ack_chat_id=message.chat.id,
+        ack_message_id=message.message_id,
+    )
+    if status in ("routed", "sent"):
+        if status == "routed":
+            await refresh_after_answer(context.bot, user_id, wid, thread_id)
+        await safe_reply(message, sent_note)
+        return
+    if status in ("blocked_no_text_option", "blocked_widget"):
+        await safe_reply(message, blocked_note)
+        return
+    await report_delivery_failure(context.bot, message, user_id, thread_id, wid, detail)
+
+
+async def _item_context(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> tuple[int, int | None, str] | None:
+    """The checks every item handler runs first: (user id, thread, binding),
+    or None once the user has been told why it can't go through."""
     cancel_pending_naming(context.user_data, get_thread_id(update))
     user = effective_user(update)
     if not user or not is_user_allowed(user.id):
@@ -783,37 +919,75 @@ async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 update.message,
                 not_authorized_text(user.id if user else None),
             )
-        return
-
+        return None
     message = update.message
-    if not message or not message.location:
-        return
-
+    if not message:
+        return None
     chat = message.chat
     thread_id = get_thread_id(update)
     if chat.type in ("group", "supergroup") and thread_id is not None:
         session_manager.set_group_chat_id(user.id, thread_id, chat.id)
-
     wid, err = await _validate_media_context(update, user.id, thread_id)
     if err or not wid:
-        return
+        return None
+    return user.id, thread_id, wid
 
-    # Same pre-send pipeline as typed text: an open AskUserQuestion takes it
-    # in its text option, any other widget blocks it.
-    status, detail = await deliver_user_text(
-        user.id,
+
+@inbound_order.in_line
+async def location_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle a shared location or place: forward its coordinates as text."""
+    message = update.message
+    if not message or not message.location:
+        return
+    ctx = await _item_context(update, context)
+    if ctx is None:
+        return
+    user_id, thread_id, wid = ctx
+    await _deliver_item(
+        update,
+        context,
+        user_id,
         thread_id,
         wid,
         location_text(message.location, message.venue),
-        ack_chat_id=chat.id,
-        ack_message_id=message.message_id,
+        sent_note=tr("media.location_sent"),
+        blocked_note=tr("media.location_blocked"),
     )
-    if status in ("routed", "sent"):
-        if status == "routed":
-            await refresh_after_answer(context.bot, user.id, wid, thread_id)
-        await safe_reply(message, tr("media.location_sent"))
+
+
+@inbound_order.in_line
+async def shared_item_handler(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Handle a sticker, a contact, a poll, a checklist or a dice roll:
+    forward it as text (a sticker with its picture)."""
+    message = update.message
+    if not message:
         return
-    if status in ("blocked_no_text_option", "blocked_widget"):
-        await safe_reply(message, tr("media.location_blocked"))
+    ctx = await _item_context(update, context)
+    if ctx is None:
         return
-    await report_delivery_failure(context.bot, message, user.id, thread_id, wid, detail)
+    user_id, thread_id, wid = ctx
+    if message.sticker:
+        image = await _sticker_image(message.sticker, wid)
+        text, note = sticker_text(message.sticker, image), tr("media.sticker_sent")
+    elif message.contact:
+        text, note = contact_text(message.contact), tr("media.contact_sent")
+    elif message.poll:
+        text, note = poll_text(message.poll), tr("media.poll_sent")
+    elif message.checklist:
+        text, note = checklist_text(message.checklist), tr("media.checklist_sent")
+    elif message.dice:
+        text, note = dice_text(message.dice), tr("media.dice_sent")
+    else:
+        return
+    await _deliver_item(
+        update,
+        context,
+        user_id,
+        thread_id,
+        wid,
+        text,
+        sent_note=note,
+        blocked_note=tr("media.item_blocked"),
+    )

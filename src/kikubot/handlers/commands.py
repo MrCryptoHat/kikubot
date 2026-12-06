@@ -2419,7 +2419,7 @@ async def unsupported_content_handler(
     update: Update,
     _context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Reply to non-text messages (stickers, video, etc.)."""
+    """Reply to a message kind no handler takes (a story, a game, paid media)."""
     if not update.message:
         return
     user = effective_user(update)

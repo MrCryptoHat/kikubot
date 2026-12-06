@@ -123,6 +123,7 @@ from .handlers.media import (
     document_handler,
     location_handler,
     photo_handler,
+    shared_item_handler,
     video_handler,
     voice_handler,
 )
@@ -707,7 +708,7 @@ async def rich_message_handler(
     Telegram client). PTB ≤ Bot API 10.0 doesn't parse ``Message.rich_message``
     — the payload surfaces raw in ``api_kwargs`` and ``message.text`` is None,
     so without this handler such messages fell through to
-    unsupported_content_handler («stickers can't be forwarded»). Flatten the
+    unsupported_content_handler («can't open this kind of message»). Flatten the
     block tree to markdown and run the normal text path.
     """
     if not update.message:
@@ -1630,16 +1631,29 @@ def create_bot() -> Application:
         MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler)
     )
     application.add_handler(MessageHandler(filters.PHOTO, photo_handler))
-    application.add_handler(MessageHandler(filters.Document.ALL, document_handler))
+    # An audio file (.m4a, .mp3) is a file to the agent, not a voice note.
+    application.add_handler(
+        MessageHandler(filters.Document.ALL | filters.AUDIO, document_handler)
+    )
     application.add_handler(MessageHandler(filters.VOICE, voice_handler))
     application.add_handler(
         MessageHandler(filters.VIDEO | filters.VIDEO_NOTE, video_handler)
     )
     # A venue (a chosen place) carries a location too, so this covers both.
     application.add_handler(MessageHandler(filters.LOCATION, location_handler))
+    application.add_handler(
+        MessageHandler(
+            filters.Sticker.ALL
+            | filters.CONTACT
+            | filters.POLL
+            | filters.CHECKLIST
+            | filters.Dice.ALL,
+            shared_item_handler,
+        )
+    )
     # Bot API 10.1 rich messages (client-composed tables/headings): PTB doesn't
     # parse them, message.text is None — MUST precede the unsupported catch-all
-    # or they bounce with «stickers can't be forwarded».
+    # or they bounce with «can't open this kind of message».
     application.add_handler(
         MessageHandler(rich_message_filter & ~filters.COMMAND, rich_message_handler)
     )
