@@ -131,8 +131,11 @@ class TestReadNewLinesOffsetRecovery:
         assert session.last_byte_offset == len(good.encode("utf-8"))
 
     @pytest.mark.asyncio
-    async def test_truncation_detection(self, monitor, tmp_path, make_jsonl_entry):
-        """Detect file truncation and reset offset."""
+    async def test_shrunk_file_resumes_at_end(
+        self, monitor, tmp_path, make_jsonl_entry
+    ):
+        """A file that shrank (rewritten in place) resumes at its new end —
+        never replays what's left of it from the start."""
         jsonl_file = tmp_path / "session.jsonl"
         entry = make_jsonl_entry(msg_type="assistant", content="content")
         jsonl_file.write_text(json.dumps(entry) + "\n", encoding="utf-8")
@@ -146,8 +149,14 @@ class TestReadNewLinesOffsetRecovery:
 
         result = await monitor._read_new_lines(session, jsonl_file)
 
-        # Should reset offset to 0 and read the line
+        assert result == []
         assert session.last_byte_offset == jsonl_file.stat().st_size
+
+        # A line appended after the rewrite is delivered normally.
+        later = make_jsonl_entry(msg_type="assistant", content="later")
+        with jsonl_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(later) + "\n")
+        result = await monitor._read_new_lines(session, jsonl_file)
         assert len(result) == 1
 
 

@@ -251,7 +251,7 @@ class SessionMonitor:
     ) -> list[dict]:
         """Read new lines from a session file using byte offset for efficiency.
 
-        Detects file truncation (e.g. after /clear) and resets offset.
+        A file that shrank resumes at its new end, never from the start.
         Recovers from corrupted offsets (mid-line) by scanning to next line.
         """
         new_entries = []
@@ -265,16 +265,22 @@ class SessionMonitor:
                 await f.seek(0, 2)  # Seek to end
                 file_size = await f.tell()
 
-                # Detect file truncation: if offset is beyond file size, reset
+                # The file shrank under us. Claude Code rewrites a transcript
+                # in place (it shrank ~9 KB mid-session, a week of history
+                # still in it), so this is a rewrite, not an empty file:
+                # re-reading from 0 replayed hundreds of delivered messages
+                # into the chat and earned a flood ban. Resume at the new
+                # end — a lost line or two beats re-sending the whole log.
                 if session.last_byte_offset > file_size:
-                    logger.info(
-                        "File truncated for session %s "
-                        "(offset %d > size %d). Resetting.",
+                    logger.warning(
+                        "Transcript shrank for session %s "
+                        "(offset %d > size %d); resuming at the new end.",
                         session.session_id,
                         session.last_byte_offset,
                         file_size,
                     )
-                    session.last_byte_offset = 0
+                    session.last_byte_offset = file_size
+                    return []
 
                 # Seek to last read position for incremental reading
                 await f.seek(session.last_byte_offset)
