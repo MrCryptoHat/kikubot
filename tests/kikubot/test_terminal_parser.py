@@ -731,6 +731,68 @@ class TestLoginConfirmDetection:
         pane = "> /login\n  ⎿  Login successful\n─────\n❯ \n"
         assert is_interactive_ui(pane) is False
 
+    # Claude Code 2.1.345 (captured live, then trimmed): a ▔ rule on top, the
+    # rows in a pane, and an «esc to cancel» footer under «Press Enter».
+    _PANE_RULE = "▔" * 60
+
+    def test_success_with_esc_footer(self):
+        """The regression: the footer row made «esc to cancel» the pane's last
+        line, nothing matched, and the photo + ⏎ vanished mid sign-in."""
+        pane = (
+            f"{self._PANE_RULE}\n"
+            "  Login\n"
+            "\n"
+            "  Logged in as user@example.com\n"
+            "  Login successful. Press Enter to continue…\n"
+            "\n"
+            "  esc to cancel\n"
+        )
+        content = extract_interactive_content(pane)
+        assert content is not None
+        assert content.name == "LoginConfirm"
+
+    def test_oauth_error_with_cross_and_wrapped_message(self):
+        pane = (
+            f"{self._PANE_RULE}\n"
+            "  Login\n"
+            "\n"
+            "  ✘ OAuth error: That code wasn't accepted. It may be incomplete,\n"
+            "    expired, already used, or from an earlier sign-in attempt.\n"
+            "    Sign in again to get a new code.\n"
+            "\n"
+            "  Press Enter to retry\n"
+            "\n"
+            "  esc to cancel\n"
+        )
+        content = extract_interactive_content(pane)
+        assert content is not None
+        assert content.name == "LoginConfirm"
+
+    def test_quoted_footer_screen_is_not_a_widget(self):
+        """Quoting the whole new screen, footer included, still has the input
+        box below it — the footer is no longer the pane's last row."""
+        pane = _pane(
+            "  Logged in as user@example.com",
+            "  Login successful. Press Enter to continue…",
+            "",
+            "  esc to cancel",
+        )
+        assert is_interactive_ui(pane) is False
+
+    def test_url_screen_capitalised_url_header(self):
+        """2.1.345 says «Use the URL below»; the header alone must still
+        name the screen when the paste row is cut off."""
+        pane = (
+            "  Login\n"
+            "\n"
+            "  Browser didn't open? Use the URL below to sign in (c to copy)\n"
+            "\n"
+            f"{_wrap(_LOGIN_URL)}\n"
+        )
+        content = extract_interactive_content(pane)
+        assert content is not None
+        assert content.name == "LoginPrompt"
+
     def test_url_screen_still_wins(self):
         """The sign-in URL screen keeps its own name (URL surfacing keys on
         it) — the new pattern must not shadow it."""

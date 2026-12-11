@@ -290,7 +290,8 @@ UI_PATTERNS: list[UIPattern] = [
         # robust enough on its own.
         name="LoginPrompt",
         top=(
-            re.compile(r"Use the url below to sign in"),
+            # 2.1.345 capitalised it to "Use the URL below".
+            re.compile(r"Use the url below to sign in", re.IGNORECASE),
             re.compile(r"Paste code here if prompted"),
         ),
         bottom=(),
@@ -315,15 +316,27 @@ UI_PATTERNS: list[UIPattern] = [
         # the input box and so ends the pane; a quote always has the chrome
         # rows below it. min_gap=0 so the one-line form (an account with no
         # e-mail row) still matches, its own line closing the region.
+        #
+        # Claude Code ~2.1.34x draws the screen as a pane with an «esc to
+        # cancel» footer under the «Press Enter» row and a ✘ before «OAuth
+        # error:». With only «Press Enter» as the bottom the pane's last line
+        # no longer matched, the photo was torn down again, and the owner
+        # finished a sign-in blind (2026-12-11). The footer is the pane's own
+        # last row, so tail_only still tells it from a quote; the window
+        # covers an error message wrapped over a few rows on a narrow pane.
         name="LoginConfirm",
         top=(
             re.compile(r"^\s*Logged in as\b"),
             re.compile(r"^\s*Login successful"),
-            re.compile(r"^\s*OAuth error:"),
+            re.compile(r"^\s*(?:\S\s+)?OAuth error:"),
         ),
-        bottom=(re.compile(r"Press Enter to (continue|retry)"),),
+        bottom=(
+            re.compile(r"Press Enter to (continue|retry)"),
+            re.compile(r"^\s*esc to cancel\s*$", re.IGNORECASE),
+        ),
         min_gap=0,
         tail_only=True,
+        tail_window=12,
     ),
     UIPattern(
         # Codex sign-in URL screen (device-code or browser flow). Carries the
