@@ -87,12 +87,16 @@ So the contract is small, but strict:
    The host-side hook (`kikubot hook`) also briefs the starting session on the
    `(send file: …)` / `(send photo: …)` protocol — nothing in Claude Code hints
    at those markers, so an agent that was never told about them answers "I saved
-   it to /tmp/report.pdf" and no attachment is ever sent. A container hook is your own script, so add
+   it to /tmp/report.pdf" and no attachment is ever sent. It also tells the
+   session to put what the reader will copy (an address, a phone number) in
+   inline code, which a tap in Telegram copies whole. A container hook is your own script, so add
    the same briefing to it — print it on stdout as SessionStart context (mind
    the `/workspace` whitelist, which is stricter than the host's):
 
    ```sh
-   jq -n --arg ctx 'Your replies are relayed to a Telegram topic. To deliver a
+   jq -n --arg ctx 'Your replies are relayed to a Telegram topic. Put anything
+   the reader will paste elsewhere as is (an address, a phone number, a reservation
+   number) in inline code, label outside: one tap copies it. To deliver a
    file, put the marker `(send file: /workspace/<path>)` in your reply text —
    absolute, under /workspace, under 50 MB, and the file must still exist.
    kikubot uploads it as a document and strips the marker. For an image to look

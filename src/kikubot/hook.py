@@ -50,11 +50,21 @@ SESSION_START_HOOK_TIMEOUT = 30
 # SessionStart context. It exists because the `(send file: …)` marker is
 # kikubot's OWN protocol: nothing in Claude Code hints at it, so an agent asked
 # for a file writes "I saved it to /tmp/report.html" and the user gets a
-# sentence instead of a file — a failure that is silent on both ends. English
+# sentence instead of a file — a failure that is silent on both ends. It also
+# says how to write what the reader will copy: on a phone, selecting part of a
+# message is fiddly, while one tap on inline code copies it whole. English
 # and NOT run through i18n.py: agent-directed text, like the voice protocol.
 _AGENT_BRIEF = """\
 [kikubot] Your replies are relayed to a Telegram topic; the person reading them \
 is on a phone.
+
+Anything the reader will paste somewhere else as is — an address, a phone \
+number, an email, a card, account, reservation or tracking number, a ready-made \
+message to send — goes in inline code: in Telegram one tap on it copies it \
+whole. Keep the label outside and one value per span (Address: `…`); a \
+multi-line value goes in a code block. Not for links (in code they stop \
+opening), text that is only read, or values inside a table (the chat shows a \
+table as one block, and a tap copies all of it).
 
 To DELIVER A FILE to that chat, put a marker in your reply text; kikubot \
 uploads the file and strips the marker before showing the message, so write \
