@@ -534,6 +534,19 @@ def _shorten_separators(text: str) -> str:
 # whitespace for `\s`, so the row reads as "cursor, nothing typed".
 _COMPOSER_ROW_RE = re.compile(r"^\s*[>❯›]\s*$")
 
+# A widget's OWN input field drawn the same way. Claude Code ~2.1.345 moved the
+# sign-in screen's «Paste code here if prompted >» onto two rows, the `>` alone
+# under its label. Taken for the composer, it marked the whole screen above it
+# as transcript: no login widget, so the sign-in link never reached the chat
+# (2026-12-13). A real composer below a quoted screen is still found first.
+_WIDGET_FIELD_LABEL_RE = re.compile(r"Paste code here if prompted\s*$")
+
+
+def _is_widget_field(lines: list[str], i: int) -> bool:
+    """Is the cursor row at ``i`` a widget's input field, not the composer?"""
+    above = next((ln for ln in reversed(lines[:i]) if ln.strip()), "")
+    return bool(_WIDGET_FIELD_LABEL_RE.search(above))
+
 
 def _live_region_start(lines: list[str]) -> int:
     """Index of the first line that can belong to a LIVE widget.
@@ -552,7 +565,7 @@ def _live_region_start(lines: list[str]) -> int:
     the screen and every line is fair game.
     """
     for i in range(len(lines) - 1, -1, -1):
-        if _COMPOSER_ROW_RE.match(lines[i]):
+        if _COMPOSER_ROW_RE.match(lines[i]) and not _is_widget_field(lines, i):
             return i + 1
     return 0
 

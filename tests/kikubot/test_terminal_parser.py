@@ -674,6 +674,53 @@ class TestLoginPromptDetection:
         assert parse_login_url(pane) == _LOGIN_URL
 
 
+# Claude Code 2.1.346's sign-in screen: a short URL, «URL» in capitals, and
+# the paste field's `>` on a row of its own under its label.
+_SHORT_LOGIN_URL = (
+    "https://claude.ai/oauth/authorize?FakeOpaqueRequestIdFakeOpaqueRequestId43"
+)
+
+
+def _login_pane_346(tail: str = "esc to go back") -> str:
+    return (
+        " Browser didn't open? Use the URL below to sign in (c to copy)\n"
+        f"\x1b]8;id=x;{_SHORT_LOGIN_URL}\x1b\\{_SHORT_LOGIN_URL}\x1b]8;;\x1b\\\n"
+        "\n"
+        " Paste code here if prompted\n"
+        " >\n"
+        "\n"
+        f"{tail}\n"
+    )
+
+
+class TestLoginPromptOwnField:
+    """The paste field's lone `>` is not the agent's input box: taken for one,
+    it hid the screen above it and the sign-in link never reached the chat."""
+
+    def test_new_screen_detected_with_its_url(self):
+        pane = _login_pane_346()
+        content = extract_interactive_content(pane)
+        assert content is not None and content.name == "LoginPrompt"
+        assert content.is_login
+        assert parse_login_url(pane) == _SHORT_LOGIN_URL
+
+    def test_after_a_wrong_code(self):
+        pane = _login_pane_346(
+            " ✘ That doesn't look like the full code.\n"
+            "   Copy all of it, including the # in the middle.\n"
+            " esc to continue without logging in"
+        )
+        content = extract_interactive_content(pane)
+        assert content is not None and content.name == "LoginPrompt"
+
+    def test_quoted_screen_above_the_composer_stays_transcript(self):
+        quote = _login_pane_346().replace("esc to go back\n", "")
+        pane = (
+            f"● The screen looked like this:\n{quote}\n{'─' * 40}\n❯\xa0\n{'─' * 40}\n"
+        )
+        assert extract_interactive_content(pane) is None
+
+
 class TestLoginConfirmDetection:
     """The screen AFTER the code is accepted ("Login successful. Press Enter
     to continue…") is a real keypress step. Until it was patterned, nothing
