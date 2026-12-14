@@ -72,6 +72,11 @@ class UIPattern:
     is_login: bool = False  # sign-in screen with an auth URL (see above)
     tail_only: bool = False  # region must end the pane (see above)
     tail_window: int | None = None  # tail_only reach; None → _TAIL_WINDOW
+    #: tail_only only: a long ``─`` rule between top and bottom disqualifies
+    #: the match. A modal REPLACES Claude Code's input box, whose borders are
+    #: such rules — so a top marker loose enough to hit the idle composer
+    #: (``❯ Try "…"`` placeholder) can't pair with a footer below the box.
+    no_rule_inside: bool = False
     #: Keys a BLIND confirm (👍-to-confirm) presses on this widget, in order.
     #: Default = plain Enter (accept the highlighted option). A widget whose
     #: preselected option is NOT the plain "yes" declares the safe route as
@@ -462,6 +467,34 @@ UI_PATTERNS: list[UIPattern] = [
         tail_only=True,
         tail_window=_MENU_TAIL_WINDOW,
     ),
+    UIPattern(
+        # GENERIC menu WITHOUT numbers — ChoiceMenu's twin for dialogs that
+        # draw bare rows under a cursor: Claude Code 2.1.345's /auto-mode-setup
+        # wizard («❯ Also scan shell history  on» … «❯ Continue», footer
+        # «↑/↓ to navigate · space to toggle · esc to cancel»). Unmatched, the
+        # topic showed no photo at all and the owner had to answer it from a
+        # live terminal (2026-12-11).
+        #
+        # A bare cursor row is a weak marker — the idle composer reads
+        # «❯ Try "…"» — so the match rests on the bottom anchor (a key-hint
+        # footer that is the pane's LAST row, never true below an input box or
+        # under a quote) plus no_rule_inside (no input-box border between the
+        # two). LAST, so every named pattern and ChoiceMenu win first.
+        name="CursorMenu",
+        top=(re.compile(r"^\s*[›❯▸▶]\s+\S"),),
+        bottom=(
+            re.compile(r"(?i)\besc to (cancel|exit|close)\b"),
+            re.compile(r"(?i)\benter to (confirm|continue|select)\b"),
+            re.compile(r"↑\s*/?\s*↓ to navigate"),
+        ),
+        min_gap=1,
+        tail_only=True,
+        tail_window=_MENU_TAIL_WINDOW,
+        no_rule_inside=True,
+        # What an unknown menu preselects is unknown: a 👍 landing on any
+        # agent message must not pick it. Buttons only.
+        confirm_keys=(),
+    ),
 ]
 
 
@@ -594,6 +627,10 @@ def _try_extract_tail(
     window = _TAIL_WINDOW if pattern.tail_window is None else pattern.tail_window
     for i in range(end - pattern.min_gap, max(live_from, end - window) - 1, -1):
         if any(p.search(lines[i]) for p in pattern.top):
+            if pattern.no_rule_inside and any(
+                _RE_LONG_DASH.match(row.strip()) for row in lines[i:end]
+            ):
+                return None  # the nearest top sits above an input box
             content = "\n".join(lines[i : end + 1]).rstrip()
             return InteractiveUIContent(
                 content=_shorten_separators(content),

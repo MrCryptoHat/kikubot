@@ -1036,6 +1036,75 @@ class TestChoiceMenu:
         assert is_interactive_ui(pane) is False
 
 
+# Claude Code 2.1.345's /auto-mode-setup wizard (captured live, trimmed).
+_AUTO_MODE_WIZARD_HEAD = (
+    "▔" * 60 + "\n"
+    "  Teach auto mode about your environment?\n"
+    "\n"
+    "  Claude Code reads this project, your recent Claude sessions, and\n"
+    "  optionally your shell history and other repositories.\n"
+    "\n"
+)
+
+
+class TestCursorMenu:
+    """A menu with bare rows under the cursor (no «1.»): ChoiceMenu can't see
+    it, so before this pattern the topic got no photo at all."""
+
+    def test_auto_mode_wizard_cursor_on_toggle(self):
+        pane = _AUTO_MODE_WIZARD_HEAD + (
+            "    How you use Claude here     Mixed\n"
+            "  ❯ Also scan shell history     on\n"
+            "    Also scan your other repos  off\n"
+            "\n"
+            "    Continue\n"
+            "\n"
+            "  ↑/↓ to navigate · space to toggle · esc to cancel\n"
+        )
+        res = extract_interactive_content(pane)
+        assert res is not None and res.name == "CursorMenu"
+        # An unknown preselect: a 👍 must not pick it.
+        assert res.confirm_keys == ()
+
+    def test_auto_mode_wizard_cursor_on_continue(self):
+        pane = _AUTO_MODE_WIZARD_HEAD + (
+            "    How you use Claude here     Mixed\n"
+            "    Also scan shell history     on\n"
+            "    Also scan your other repos  off\n"
+            "\n"
+            "  ❯ Continue\n"
+            "\n"
+            "  ↑/↓ to navigate · enter to continue · esc to cancel\n"
+        )
+        res = extract_interactive_content(pane)
+        assert res is not None and res.name == "CursorMenu"
+
+    def test_numbered_menu_stays_choice_menu(self):
+        res = extract_interactive_content(_CODEX_APPROVAL)
+        assert res is not None and res.name == "ChoiceMenu"
+
+    def test_idle_composer_placeholder_is_not_a_menu(self):
+        """«❯ Try "…"» is the idle input box. Even with a footer that happens
+        to end the pane, the box's border rule sits between them."""
+        pane = (
+            "  Auto mode lets Claude handle permission prompts automatically.\n"
+            f"{_SEP}\n"
+            '❯ Try "write a test for <filepath>"\n'
+            f"{_SEP}\n"
+            "  esc to cancel\n"
+        )
+        assert is_interactive_ui(pane) is False
+
+    def test_quoted_wizard_is_not_a_menu(self):
+        """An answer quoting the wizard has the input box drawn below it."""
+        pane = _pane(
+            "  ❯ Also scan shell history     on",
+            "",
+            "  ↑/↓ to navigate · space to toggle · esc to cancel",
+        )
+        assert is_interactive_ui(pane) is False
+
+
 # ── Grok terminal detection (GrokApproval / GrokLogin patterns) ──────────
 
 _GROK_APPROVAL = (
