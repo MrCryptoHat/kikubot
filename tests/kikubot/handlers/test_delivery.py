@@ -9,15 +9,19 @@ the send and report which widget is up.
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from kikubot.handlers import delivery
 from kikubot.handlers.delivery import (
-    _deliver_when_pane_free,
     deliver_user_text,
     forward_pending_text,
+    held_note,
 )
+from kikubot.i18n import tr
 
 
 class TestDeliverUserText:
@@ -131,13 +135,11 @@ class TestForwardPendingText:
             patch(
                 "kikubot.handlers.delivery.handle_interactive_ui", new=AsyncMock()
             ) as surface,
-            patch("kikubot.handlers.delivery.asyncio.create_task") as spawn,
         ):
             status = await forward_pending_text(bot, 1, 42, "@5", "привет")
             assert status == "sent"
             deliver.assert_awaited_once()
             surface.assert_not_awaited()
-            spawn.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_widget_on_screen_holds_the_message_back(self):
@@ -145,98 +147,184 @@ class TestForwardPendingText:
         with (
             patch(
                 "kikubot.handlers.delivery.deliver_user_text",
-                new=AsyncMock(return_value=("blocked_widget", "ResumePrompt")),
-            ),
+                new=AsyncMock(return_value=("held", "ResumePrompt")),
+            ) as deliver,
             patch(
                 "kikubot.handlers.delivery.handle_interactive_ui", new=AsyncMock()
             ) as surface,
             patch("kikubot.handlers.delivery.safe_send", new=AsyncMock()) as notify,
             patch("kikubot.handlers.delivery.session_manager") as sm,
-            patch("kikubot.handlers.delivery.asyncio.create_task") as spawn,
         ):
             sm.resolve_chat_id = MagicMock(return_value=-100)
             status = await forward_pending_text(bot, 1, 42, "@5", "привет")
-            assert status == "blocked_widget"
-            # Nothing typed, dialog surfaced, user told, delivery deferred.
-            sm.send_to_window.assert_not_called()
+            assert status == "held"
+            assert deliver.await_args.kwargs["bot"] is bot  # held, not bounced
             surface.assert_awaited_once()
-            notify.assert_awaited_once()
-            spawn.assert_called_once()
-            # The coroutine handed to create_task is never awaited here.
-            spawn.call_args.args[0].close()
+            assert notify.await_args.args[2] == tr("bot.held_for_dialog")
 
-    @pytest.mark.asyncio
-    async def test_deferred_waiter_sends_once_the_dialog_clears(self):
-        panes = ["  ❯ 1. Resume from summary\n", "  ❯ \n"]
+
+@pytest.fixture
+def clean_line():
+    """No held message or flush task leaks from one test into another."""
+    delivery._held.clear()
+    yield
+    for task in list(delivery._flush_tasks):
+        task.cancel()
+    delivery._held.clear()
+
+
+def _widget_named(name: str | None):
+    return None if name is None else SimpleNamespace(name=name)
+
+
+def _screen(panes: list[str | None]):
+    """session_manager mock whose pane shows ``panes`` in turn (the last one
+    stays). A pane is a widget name, or None for the bare prompt."""
+    sm = MagicMock()
+    seq = list(panes)
+
+    async def capture(_wid):
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+    sm.capture_pane = AsyncMock(side_effect=capture)
+    sm.send_to_window = AsyncMock(return_value=(True, ""))
+    sm.consume_voice_directive = MagicMock(return_value=None)
+    sm.is_reaction_ack_enabled = MagicMock(return_value=False)
+    sm.resolve_binding = MagicMock(return_value=("tmux", "@5"))
+    sm.resolve_chat_id = MagicMock(return_value=-100)
+    return sm
+
+
+class TestHeldBehindADialog:
+    """A message sent while a dialog is on screen waits for the answer and then
+    reaches the agent — it used to be bounced with «send it again», so every
+    message and file sent during a permission prompt was lost."""
+
+    async def _run(self, sm, *texts: str, route=None):
+        route = route or AsyncMock(
+            return_value=(False, "blocking_widget:PermissionPrompt")
+        )
         with (
-            patch("kikubot.handlers.delivery.session_manager") as sm,
+            patch("kikubot.handlers.delivery.session_manager", sm),
+            patch("kikubot.handlers.delivery.try_route_to_text_option", new=route),
             patch(
-                "kikubot.handlers.delivery.is_interactive_ui",
-                side_effect=[True, False],
+                "kikubot.handlers.delivery.extract_interactive_content",
+                side_effect=_widget_named,
+            ),
+            patch("kikubot.handlers.delivery.HELD_POLL_SEC", 0),
+            patch("kikubot.handlers.delivery.safe_send", new=AsyncMock()) as notify,
+        ):
+            results = [
+                await deliver_user_text(1, 42, "@5", t, bot=MagicMock()) for t in texts
+            ]
+            for _ in range(50):
+                if "@5" not in delivery._held:
+                    break
+                await asyncio.sleep(0)
+        return results, notify
+
+    async def test_held_then_delivered_in_order_once_answered(self, clean_line):
+        sm = _screen(["PermissionPrompt", "PermissionPrompt", None])
+        results, _ = await self._run(sm, "first", "second")
+        # The first opens the wait and names the dialog; the second just joins.
+        assert results == [("held", "PermissionPrompt"), ("held", "")]
+        sent = [c.args[1] for c in sm.send_to_window.await_args_list]
+        assert sent == ["first", "second"]
+        assert "@5" not in delivery._held
+
+    async def test_a_later_message_never_overtakes_a_held_one(self, clean_line):
+        """The dialog is gone by the second message, but the first still
+        waits for the flush: typing the second now would reverse them."""
+        sm = _screen(["PermissionPrompt", None])
+        delivery._held["@5"] = [delivery._HeldMessage(1, 42, "first", None, None)]
+        with (
+            patch("kikubot.handlers.delivery.session_manager", sm),
+            patch(
+                "kikubot.handlers.delivery.extract_interactive_content",
+                side_effect=_widget_named,
+            ),
+            patch("kikubot.handlers.delivery.try_route_to_text_option") as route,
+        ):
+            status = await deliver_user_text(1, 42, "@5", "second", bot=MagicMock())
+        assert status == ("held", "")
+        route.assert_not_called()
+        sm.send_to_window.assert_not_awaited()
+        assert [m.text for m in delivery._held["@5"]] == ["first", "second"]
+
+    async def test_a_question_on_screen_still_takes_its_answer(self, clean_line):
+        sm = _screen(["AskUserQuestion"])
+        delivery._held["@5"] = [delivery._HeldMessage(1, 42, "first", None, None)]
+        with (
+            patch("kikubot.handlers.delivery.session_manager", sm),
+            patch(
+                "kikubot.handlers.delivery.extract_interactive_content",
+                side_effect=_widget_named,
             ),
             patch(
-                "kikubot.handlers.delivery.deliver_user_text",
-                new=AsyncMock(return_value=("sent", "")),
-            ) as deliver,
-            patch("kikubot.handlers.delivery.PENDING_WIDGET_POLL_SEC", 0),
+                "kikubot.handlers.delivery.try_route_to_text_option",
+                new=AsyncMock(return_value=(True, None)),
+            ),
         ):
-            sm.resolve_binding = MagicMock(return_value=("tmux", "@5"))
-            sm.capture_pane = AsyncMock(side_effect=panes)
-            await _deliver_when_pane_free(MagicMock(), 1, 42, "@5", "привет")
-            assert sm.capture_pane.await_count == 2
-            deliver.assert_awaited_once()
+            status = await deliver_user_text(1, 42, "@5", "my answer", bot=MagicMock())
+        assert status == ("routed", "")
+        assert [m.text for m in delivery._held["@5"]] == ["first"]
 
-    @pytest.mark.asyncio
-    async def test_deferred_waiter_gives_up_and_says_so(self):
-        with (
-            patch("kikubot.handlers.delivery.session_manager") as sm,
-            patch("kikubot.handlers.delivery.is_interactive_ui", return_value=True),
-            patch(
-                "kikubot.handlers.delivery.deliver_user_text", new=AsyncMock()
-            ) as deliver,
-            patch("kikubot.handlers.delivery.safe_send", new=AsyncMock()) as notify,
-            patch("kikubot.handlers.delivery.PENDING_WIDGET_POLL_SEC", 0),
-            patch("kikubot.handlers.delivery.PENDING_WIDGET_WAIT_SEC", 0.05),
-        ):
-            sm.resolve_binding = MagicMock(return_value=("tmux", "@5"))
-            sm.capture_pane = AsyncMock(return_value="  ❯ 1. Resume from summary\n")
-            sm.resolve_chat_id = MagicMock(return_value=-100)
-            await _deliver_when_pane_free(MagicMock(), 1, 42, "@5", "привет")
-            deliver.assert_not_awaited()
-            notify.assert_awaited_once()
+    async def test_flush_waits_while_a_new_dialog_follows(self, clean_line):
+        """Answering one prompt can bring the next: the held message must not
+        be typed into that one."""
+        sm = _screen(["PermissionPrompt", "PermissionPrompt", None])
+        route = AsyncMock(return_value=(False, "blocking_widget:PermissionPrompt"))
+        results, _ = await self._run(sm, "first", route=route)
+        assert results == [("held", "PermissionPrompt")]
+        assert sm.capture_pane.await_count >= 3
+        assert [c.args[1] for c in sm.send_to_window.await_args_list] == ["first"]
 
-    @pytest.mark.asyncio
-    async def test_deferred_waiter_drops_when_the_window_is_gone(self):
-        with (
-            patch("kikubot.handlers.delivery.session_manager") as sm,
-            patch(
-                "kikubot.handlers.delivery.deliver_user_text", new=AsyncMock()
-            ) as deliver,
-            patch("kikubot.handlers.delivery.PENDING_WIDGET_POLL_SEC", 0),
-        ):
-            sm.resolve_binding = MagicMock(return_value=("tmux", "@5"))
-            sm.capture_pane = AsyncMock(return_value=None)
-            await _deliver_when_pane_free(MagicMock(), 1, 42, "@5", "привет")
-            deliver.assert_not_awaited()
+    async def test_question_without_a_text_field_holds_too(self, clean_line):
+        sm = _screen([None])
+        route = AsyncMock(return_value=(False, "no_text_option"))
+        results, _ = await self._run(sm, "first", route=route)
+        assert results == [("held", "no_text_option")]
+        assert held_note("no_text_option") == tr("bot.held_no_text_option")
 
-    @pytest.mark.asyncio
-    async def test_deferred_waiter_drops_when_the_topic_was_rebound(self):
-        """Five minutes is long enough for the topic to point somewhere else.
-        Delivering to the remembered window would hand the user's message to a
-        different agent."""
+    async def test_recorded_question_refusing_the_text_is_not_held(self, clean_line):
+        sm = _screen([None])
+        route = AsyncMock(return_value=(False, "blocking_widget:ask:not_an_option"))
+        results, _ = await self._run(sm, "first", route=route)
+        assert results == [("blocked_widget", "ask:not_an_option")]
+        assert "@5" not in delivery._held
+
+    async def test_without_a_bot_the_old_bounce_stays(self, clean_line):
+        """The poll buttons' tap says «not sent» itself: nothing is held."""
+        sm = _screen(["PermissionPrompt"])
         with (
-            patch("kikubot.handlers.delivery.session_manager") as sm,
-            patch("kikubot.handlers.delivery.is_interactive_ui", return_value=False),
+            patch("kikubot.handlers.delivery.session_manager", sm),
             patch(
-                "kikubot.handlers.delivery.deliver_user_text", new=AsyncMock()
-            ) as deliver,
-            patch("kikubot.handlers.delivery.PENDING_WIDGET_POLL_SEC", 0),
+                "kikubot.handlers.delivery.try_route_to_text_option",
+                new=AsyncMock(return_value=(False, "blocking_widget:PermissionPrompt")),
+            ),
         ):
-            sm.resolve_binding = MagicMock(return_value=("docker", "assistant"))
-            sm.capture_pane = AsyncMock(return_value="  ❯ \n")
-            await _deliver_when_pane_free(MagicMock(), 1, 42, "@5", "привет")
-            deliver.assert_not_awaited()
-            sm.capture_pane.assert_not_awaited()
+            status = await deliver_user_text(1, 42, "@5", "hi")
+        assert status == ("blocked_widget", "PermissionPrompt")
+        assert "@5" not in delivery._held
+
+    async def test_gives_up_after_the_wait_and_says_so_once(self, clean_line):
+        sm = _screen(["PermissionPrompt"])
+        with patch("kikubot.handlers.delivery.HELD_WAIT_SEC", 0):
+            results, notify = await self._run(sm, "first", "second")
+        assert len(results) == 2
+        sm.send_to_window.assert_not_awaited()
+        notify.assert_awaited_once()
+        assert notify.await_args.args[2] == tr("bot.held_undelivered", n=2)
+
+    async def test_dropped_when_the_topic_was_rebound(self, clean_line):
+        """An hour is long enough for the topic to point somewhere else.
+        Delivering to the remembered window would hand the user's message to
+        a different agent."""
+        sm = _screen(["PermissionPrompt", None])
+        sm.resolve_binding = MagicMock(return_value=("docker", "assistant"))
+        await self._run(sm, "first")
+        sm.send_to_window.assert_not_awaited()
+        assert "@5" not in delivery._held
 
 
 class TestWakeOnMessage:

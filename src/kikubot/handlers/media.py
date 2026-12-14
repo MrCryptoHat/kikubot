@@ -20,6 +20,7 @@ import unicodedata
 from pathlib import Path, PurePosixPath
 
 from telegram import (
+    Bot,
     Checklist,
     Contact,
     Dice,
@@ -42,7 +43,7 @@ from . import (
     not_authorized_text,
     poll_buttons,
 )
-from .delivery import deliver_user_text, report_delivery_failure
+from .delivery import deliver_user_text, held_note, report_delivery_failure
 from .interactive_ui import refresh_after_answer
 from .siblings import cancel_pending_naming
 from .message_sender import safe_reply, send_photo
@@ -211,6 +212,7 @@ async def _validate_media_context(
 
 
 async def _deliver_media_text(
+    bot: Bot,
     update: Update,
     user_id: int,
     thread_id: int | None,
@@ -231,9 +233,16 @@ async def _deliver_media_text(
         text_to_send,
         ack_chat_id=update.message.chat.id if update.message else None,
         ack_message_id=update.message.message_id if update.message else None,
+        bot=bot,
     )
     if status in ("routed", "sent"):
         return "ok", ""
+    if status == "held":
+        # The file is saved and goes to the agent once the dialog is answered.
+        note = held_note(detail)
+        if note and update.message:
+            await safe_reply(update.message, note)
+        return "blocked", ""
     if status in ("blocked_no_text_option", "blocked_widget"):
         if update.message:
             await safe_reply(update.message, tr("media.blocked_widget"))
@@ -250,14 +259,14 @@ def _album_key(
 
 
 def _album_deliverer(
-    bot, user_id: int, thread_id: int | None, wid: str
+    bot: Bot, user_id: int, thread_id: int | None, wid: str
 ) -> album.DeliverCallback:
     """How a gathered album goes out: one message through the same pipeline
     as a single file, one ack for the lot."""
 
     async def deliver(text: str, update: Update, count: int) -> None:
         status, detail = await _deliver_media_text(
-            update, user_id, thread_id, wid, text
+            bot, update, user_id, thread_id, wid, text
         )
         if status == "blocked" or not update.message:
             return
@@ -374,7 +383,7 @@ async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     # press Enter — i.e. activate the highlighted option (on a permission
     # prompt: grant it). The file is already saved; only delivery waits.
     status, detail = await _deliver_media_text(
-        update, user.id, thread_id, wid, text_to_send
+        context.bot, update, user.id, thread_id, wid, text_to_send
     )
     if status == "blocked":
         return
@@ -490,7 +499,7 @@ async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     # Same widget guard as photos — see photo_handler.
     status, detail = await _deliver_media_text(
-        update, user.id, thread_id, wid, text_to_send
+        context.bot, update, user.id, thread_id, wid, text_to_send
     )
     if status == "blocked":
         return
@@ -593,6 +602,7 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         text,
         ack_chat_id=update.message.chat.id if update.message else None,
         ack_message_id=update.message.message_id if update.message else None,
+        bot=context.bot,
     )
     if status in ("routed", "sent"):
         await poll_buttons.close(context.bot, user.id, thread_id)
@@ -605,10 +615,11 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 context.bot, transcript_msg.chat_id, transcript_msg.message_id
             )
         return
-    if status == "blocked_no_text_option":
+    if status == "held":
+        # What was heard, and — once — why it waits.
+        note = held_note(detail)
         await safe_reply(
-            update.message,
-            tr("media.voice_blocked_no_text_option", text=text),
+            update.message, f'🎤 "{text}"' + (f"\n\n{note}" if note else "")
         )
         return
     if status == "blocked_widget":
@@ -738,7 +749,7 @@ async def video_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     text_to_send = f"{caption}\n\n{attach}" if caption else attach
     status, detail = await _deliver_media_text(
-        update, user.id, thread_id, wid, text_to_send
+        context.bot, update, user.id, thread_id, wid, text_to_send
     )
     if status == "blocked":
         return
@@ -894,11 +905,17 @@ async def _deliver_item(
         text,
         ack_chat_id=message.chat.id,
         ack_message_id=message.message_id,
+        bot=context.bot,
     )
     if status in ("routed", "sent"):
         if status == "routed":
             await refresh_after_answer(context.bot, user_id, wid, thread_id)
         await safe_reply(message, sent_note)
+        return
+    if status == "held":
+        note = held_note(detail)
+        if note:
+            await safe_reply(message, note)
         return
     if status in ("blocked_no_text_option", "blocked_widget"):
         await safe_reply(message, blocked_note)

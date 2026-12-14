@@ -76,10 +76,36 @@ class TestMediaWidgetGuard:
             patch("kikubot.handlers.media.safe_reply", new=AsyncMock()) as reply,
         ):
             status, _ = await _deliver_media_text(
-                update, 1, 42, "@5", "(image attached: /x.jpg)"
+                MagicMock(), update, 1, 42, "@5", "(image attached: /x.jpg)"
             )
         assert status == "blocked"
         reply.assert_awaited_once()
+
+    async def test_held_file_says_so_once_and_sends_no_ack(self) -> None:
+        """A file sent during a dialog waits for it (delivery holds it): the
+        first one tells the user why, the ones after it stay quiet."""
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from kikubot.handlers.media import _deliver_media_text
+        from kikubot.i18n import tr
+
+        bot = MagicMock()
+        for detail, notes in (("PermissionPrompt", 1), ("", 0)):
+            with (
+                patch(
+                    "kikubot.handlers.media.deliver_user_text",
+                    new=AsyncMock(return_value=("held", detail)),
+                ) as deliver,
+                patch("kikubot.handlers.media.safe_reply", new=AsyncMock()) as reply,
+            ):
+                status, _ = await _deliver_media_text(
+                    bot, MagicMock(), 1, 42, "@5", "(image attached: /x.jpg)"
+                )
+            assert status == "blocked"  # no «sent» ack: it isn't, yet
+            assert deliver.await_args.kwargs["bot"] is bot
+            assert reply.await_count == notes
+            if notes:
+                assert reply.await_args.args[1] == tr("bot.held_for_dialog")
 
     async def test_sent_and_routed_count_as_ok(self) -> None:
         from unittest.mock import AsyncMock, MagicMock, patch
@@ -92,7 +118,9 @@ class TestMediaWidgetGuard:
                 "kikubot.handlers.media.deliver_user_text",
                 new=AsyncMock(return_value=(outcome, "")),
             ):
-                status, _ = await _deliver_media_text(update, 1, 42, "@5", "x")
+                status, _ = await _deliver_media_text(
+                    MagicMock(), update, 1, 42, "@5", "x"
+                )
             assert status == "ok"
 
 
@@ -222,7 +250,9 @@ class TestLocationHandler:
         args = deliver.await_args.args
         assert args[:3] == (1, 42, "@5")
         assert args[3].startswith("(location shared: 1.000000, 2.000000")
-        assert deliver.await_args.kwargs == {"ack_chat_id": -100, "ack_message_id": 9}
+        kwargs = deliver.await_args.kwargs
+        assert (kwargs["ack_chat_id"], kwargs["ack_message_id"]) == (-100, 9)
+        assert kwargs["bot"] is not None  # a dialog holds it, doesn't bounce it
         assert reply.await_args.args[1] == tr("media.location_sent")
         refresh.assert_not_awaited()
         failure.assert_not_awaited()
@@ -231,6 +261,13 @@ class TestLocationHandler:
         _, reply, refresh, _ = await self._run("routed")
         refresh.assert_awaited_once()
         reply.assert_awaited_once()
+
+    async def test_held_says_why_it_waits(self) -> None:
+        from kikubot.i18n import tr
+
+        _, reply, _, failure = await self._run("held")
+        assert reply.await_args.args[1] == tr("bot.held_for_dialog")
+        failure.assert_not_awaited()
 
     async def test_blocked_says_send_again(self) -> None:
         from kikubot.i18n import tr

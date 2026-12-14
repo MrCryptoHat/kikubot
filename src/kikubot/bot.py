@@ -53,6 +53,7 @@ from .handlers.coalesce import coalesce_text
 from .handlers.delivery import (
     deliver_user_text,
     forward_pending_text,
+    held_note,
     report_delivery_failure,
 )
 from .handlers.callbacks import callback_handler
@@ -551,6 +552,7 @@ async def _forward_text_to_agent(
         text,
         ack_chat_id=update.message.chat.id,
         ack_message_id=update.message.message_id,
+        bot=context.bot,
     )
     if status in ("routed", "sent"):
         # A poll the agent left open has its reply now.
@@ -565,21 +567,15 @@ async def _forward_text_to_agent(
         except Exception:
             pass
         return
-    if status == "blocked_no_text_option":
-        await safe_reply(
-            update.message,
-            i18n.tr("bot.no_free_text_option"),
-        )
+    if status == "held":
+        # A dialog is up: the message goes out once it's answered.
+        note = held_note(detail)
+        if note:
+            await safe_reply(update.message, note)
         return
     if status == "blocked_widget":
-        if detail.startswith("ask:"):
-            # The agent's recorded question took the text but couldn't use it.
-            await safe_reply(update.message, ask_error_text(detail[4:]))
-            return
-        await safe_reply(
-            update.message,
-            i18n.tr("bot.agent_waiting_in_dialog"),
-        )
+        # The agent's recorded question took the text but couldn't use it.
+        await safe_reply(update.message, ask_error_text(detail.removeprefix("ask:")))
         return
     if status == "error":
         await report_delivery_failure(
