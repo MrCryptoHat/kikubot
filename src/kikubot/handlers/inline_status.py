@@ -1,4 +1,4 @@
-"""Inline queries ``status``, ``screen``, ``keys``, ``role``, ``ask`` — an agent's status and terminal.
+"""Inline queries ``status``, ``sessions``, ``screen``, ``keys``, ``role``, ``ask`` — agents' status and terminal.
 
 Inert until the bot owner enables inline mode in @BotFather (/setinline):
 Telegram sends no inline queries before that. Shapes:
@@ -8,6 +8,9 @@ Telegram sends no inline queries before that. Shapes:
   as a custom Telegram app reads without sending anything). The ids are a
   hint, never authorization: an inline query carries no chat, so the topic is
   looked up in the asking user's OWN bindings and its stored chat id must match.
+- ``sessions <chat_id>`` — the state of every topic in that group the user
+  has an agent bound in, plus the bot's machine name (``sessions.v1.json``),
+  so a client learns which agents run without a ``status`` per topic.
 - ``screen <chat_id>:<thread_id> [back=<N>]`` — that topic's terminal as text
   (pane_screen.py), for a client that draws it itself; same topic check.
 - ``keys <chat_id>:<thread_id> <seq> <token>… .`` — press keys in that
@@ -23,8 +26,9 @@ Telegram sends no inline queries before that. Shapes:
 
 Only ``ALLOWED_USERS`` get results; everyone else gets an empty answer, cached
 per user (``is_personal``: a shared cache would hand that emptiness to the
-owner too). ``status`` answers come from caches, never from tmux; ``screen``
-captures the pane (read-only, a few ms); ``keys`` is the only one that types.
+owner too). ``status`` and ``sessions`` answers come from caches, never from
+tmux; ``screen`` captures the pane (read-only, a few ms); ``keys`` is the only
+one that types.
 """
 
 from __future__ import annotations
@@ -45,8 +49,15 @@ from telegram import (
 from telegram.error import BadRequest
 from telegram.ext import Application, CommandHandler, ContextTypes
 
-from ..agent_status import MAX_JSON_CHARS, AgentStatus, build_status, pending_ask
+from ..agent_status import (
+    MAX_JSON_CHARS,
+    AgentStatus,
+    agent_state,
+    build_status,
+    pending_ask,
+)
 from ..ask_state import ask_json
+from ..config import config
 from ..i18n import tr
 from ..pane_screen import MAX_BACK, MAX_PARTS, screen_messages
 from ..session import TOPIC_ROLE_MAX_CHARS, session_manager
@@ -59,6 +70,7 @@ logger = logging.getLogger(__name__)
 _TARGETED = re.compile(r"^\s*status\s+(-?\d+):(\d+)\s*$", re.IGNORECASE)
 _ROLE = re.compile(r"^\s*role\s+(-?\d+):(\d+)\s*$", re.IGNORECASE)
 _ASK = re.compile(r"^\s*ask\s+(-?\d+):(\d+)\s*$", re.IGNORECASE)
+_SESSIONS = re.compile(r"^\s*sessions\s+(-?\d+)\s*$", re.IGNORECASE)
 _SCREEN = re.compile(
     r"^\s*screen\s+(-?\d+):(\d+)((?:\s+(?:back=\d+|h=[0-9a-f]{6,40}))*)\s*$",
     re.IGNORECASE,
@@ -66,6 +78,8 @@ _SCREEN = re.compile(
 MAX_CARDS = 20
 _STRANGER_CACHE_SEC = 3600
 _SCREEN_RETRY_PARTS = 12
+# A client polls `sessions` every ~30 s per group while its list is open.
+SESSIONS_CACHE_SEC = 5
 SLOW_ANSWER_SEC = 0.5
 
 
@@ -109,6 +123,52 @@ async def _answer_role(
             )
         ],
         cache_time=0,
+        is_personal=True,
+    )
+
+
+def parse_sessions_target(query: str) -> int | None:
+    """chat_id from ``sessions <chat_id>``, else None."""
+    m = _SESSIONS.match(query)
+    return int(m.group(1)) if m else None
+
+
+def sessions_json(user_id: int, chat_id: int) -> str:
+    """``sessions.v1.json``: the state of each of the user's topics in that chat.
+
+    Only the user's OWN bindings, like ``status``. A topic the poll hasn't
+    read lately (the bot just started) is left out, as ``state`` is missing
+    from its status: the client draws a missing topic as one without an agent.
+    """
+    topics: dict[str, str] = {}
+    for uid, thread_id, binding in session_manager.iter_thread_bindings():
+        if uid != user_id or session_manager.resolve_chat_id(uid, thread_id) != chat_id:
+            continue
+        state = agent_state(binding)
+        if state is not None:
+            topics[str(thread_id)] = state
+    payload = {
+        "v": 1,
+        "ts": int(time.time()),
+        "host": config.host_name,
+        "topics": topics,
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+async def _answer_sessions(query: InlineQuery, user_id: int, chat_id: int) -> None:
+    await _answer(
+        query,
+        [
+            InlineQueryResultArticle(
+                id="sessions.v1.json",
+                title="sessions.v1.json",
+                input_message_content=InputTextMessageContent(
+                    sessions_json(user_id, chat_id)
+                ),
+            )
+        ],
+        cache_time=SESSIONS_CACHE_SEC,
         is_personal=True,
     )
 
@@ -371,6 +431,10 @@ async def inline_status_handler(
     if ask_target is not None:
         await _answer_ask(query, user.id, *ask_target)
         _note_slow("ask", t0)
+        return
+    sessions_chat = parse_sessions_target(query.query)
+    if sessions_chat is not None:
+        await _answer_sessions(query, user.id, sessions_chat)
         return
     keys_target = parse_keys_query(query.query)
     if keys_target is not None:

@@ -833,6 +833,13 @@ def _state(binding: str, runtime: str) -> tuple[str | None, str | None]:
     return "idle", pane
 
 
+def agent_state(binding: str) -> str | None:
+    """``state`` of status.v1 for a binding, from the poll's last capture."""
+    from .session import session_manager
+
+    return _state(binding, session_manager.window_runtime(binding))[0]
+
+
 def pending_ask(binding: str) -> tuple[Ask, WidgetView] | None:
     """The question the agent waits on, judged by the poll's last capture."""
     from .session import session_manager

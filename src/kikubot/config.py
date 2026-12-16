@@ -11,6 +11,7 @@ Key class: Config (singleton instantiated as `config`).
 import logging
 import math
 import os
+import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -376,6 +377,12 @@ class Config:
             os.getenv("KIKUBOT_USAGE_LIMITS", "false").lower() == "true"
         )
         self.agent_status_dir = self.config_dir / "agent_status"
+        # The machine's name in the inline `sessions` answer: a client that
+        # talks to several bots counts live agents per machine by it.
+        self.host_name = (
+            os.getenv("KIKUBOT_HOST_NAME", "").strip()
+            or socket.gethostname().split(".")[0]
+        )
         # Root of Codex's rollout transcripts (~/.codex/sessions/YYYY/MM/DD/
         # rollout-*.jsonl). The monitor resolves a codex window's transcript by
         # matching a rollout's session_meta.cwd to the window's cwd (newest).

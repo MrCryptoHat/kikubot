@@ -571,3 +571,65 @@ async def test_ask_gives_an_open_text_poll(env, monkeypatch):
     )
     assert data["ask"]["kind"] == "text" and data["ask"]["id"] == "m100"
     assert data["ask"]["questions"][0]["options"][1] == {"letter": "B", "label": "Two"}
+
+
+def test_parse_sessions_target():
+    assert inline_status.parse_sessions_target(f"sessions {CHAT}") == CHAT
+    assert inline_status.parse_sessions_target(f"Sessions  {CHAT} ") == CHAT
+    assert inline_status.parse_sessions_target(f"sessions {CHAT}:42") is None
+    assert inline_status.parse_sessions_target("sessions") is None
+
+
+@pytest.fixture
+def sessions_env(env, monkeypatch):
+    env.bindings[OWNER][44] = "@7"  # the poll hasn't read it yet
+    env.bindings[OWNER][45] = "@8"  # another group
+    env.chats[f"{OWNER}:44"] = CHAT
+    env.chats[f"{OWNER}:45"] = -100999
+    env.bindings[222] = {46: "@9"}  # someone else's agent in the same group
+    env.chats["222:46"] = CHAT
+    states = {"@5": "working", "@6": "gone", "@7": None, "@8": "idle", "@9": "idle"}
+    monkeypatch.setattr(inline_status, "agent_state", states.get)
+    monkeypatch.setattr(inline_status.config, "host_name", "Server")
+    return env
+
+
+async def _sessions(monkeypatch, uid, chat):
+    update, query = _update(monkeypatch, uid, f"sessions {chat}")
+    await inline_status.inline_status_handler(update, _ctx())
+    return query
+
+
+async def test_sessions_gives_the_state_of_each_own_topic_in_the_group(
+    sessions_env, monkeypatch
+):
+    query = await _sessions(monkeypatch, OWNER, CHAT)
+    results = query.answer.call_args.args[0]
+    assert [r.id for r in results] == ["sessions.v1.json"]
+    data = json.loads(results[0].input_message_content.message_text)
+    assert data.pop("ts") > 0
+    # 44 (never read) and 45 (another group) and 46 (another user's) are out.
+    assert data == {
+        "v": 1,
+        "host": "Server",
+        "topics": {"42": "working", "43": "gone"},
+    }
+    assert query.answer.call_args.kwargs == {
+        "cache_time": inline_status.SESSIONS_CACHE_SEC,
+        "is_personal": True,
+    }
+
+
+async def test_sessions_of_a_group_without_agents_is_an_empty_map(
+    sessions_env, monkeypatch
+):
+    query = await _sessions(monkeypatch, OWNER, -100555)
+    data = json.loads(
+        query.answer.call_args.args[0][0].input_message_content.message_text
+    )
+    assert data["topics"] == {}
+
+
+async def test_sessions_stranger_gets_nothing(sessions_env, monkeypatch):
+    query = await _sessions(monkeypatch, 999, CHAT)
+    assert query.answer.call_args.args[0] == []

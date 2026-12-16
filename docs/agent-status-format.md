@@ -23,6 +23,7 @@ JSON described here. Nothing in it is specific to one client.
 | Query | Results |
 |---|---|
 | `status <chat_id>:<thread_id>` | `status` (the card) and `status.v1.json` (JSON) for that topic's agent |
+| `sessions <chat_id>` | `sessions.v1.json`: the state of every topic in that group with an agent, see [Sessions](#sessions) |
 | `screen <chat_id>:<thread_id> [back=<N>]` | the agent's terminal as text, see [Screen](#screen) |
 | `keys <chat_id>:<thread_id> <seq> <token> … .` | press keys in that terminal, answered with its screen, see [Keys](#keys) |
 | `role <chat_id>:<thread_id>` | `role.v1.json`: the topic's role text, for the role editor, see [Role](#role) |
@@ -183,6 +184,28 @@ screen shows that mode, never while a dialog is open. The rest are passed to
 the agent. A status card picked from the inline results and sent into a
 topic is not passed to the agent. Keystrokes go through the `keys` query
 below and nothing else: a client never makes up callback data of its own.
+
+## Sessions
+
+`sessions <chat_id>` answers one article, `sessions.v1.json`, so a client can
+tell which topics of a group have an agent running without asking `status`
+for each:
+
+```json
+{"v": 1, "ts": 1794298303, "host": "Server", "topics": {"42": "working", "57": "idle", "61": "gone"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts` | unix seconds the answer was built |
+| `host` | the machine the bot runs on: `KIKUBOT_HOST_NAME`, else its short hostname. A client that talks to several bots counts live agents per machine by it |
+| `topics` | `message_thread_id` → `state` as in the [status](#typed-core) (`working`, `idle`, `waiting`, `gone`), for each topic of that chat where the asking user has an agent bound |
+
+A topic with no agent bound is missing, and so is one the bot hasn't read
+yet (in the first seconds after it starts): treat a missing topic as one
+without an agent, like `gone`. A group where this bot has no agents of the
+user gets `"topics": {}`, so ask the bot that serves the group. Built from
+the same caches as `status`; answers are `is_personal` with `cache_time` 5 s.
 
 ## Screen
 

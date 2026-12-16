@@ -86,6 +86,15 @@ class TestConfigClaudeProjectsPath:
         cfg = Config()
         assert cfg.table_style_default == "image"
 
+    def test_host_name_from_env(self, monkeypatch):
+        monkeypatch.setenv("KIKUBOT_HOST_NAME", " Server ")
+        assert Config().host_name == "Server"
+
+    def test_host_name_falls_back_to_the_short_hostname(self, monkeypatch):
+        monkeypatch.delenv("KIKUBOT_HOST_NAME", raising=False)
+        monkeypatch.setattr("socket.gethostname", lambda: "box.example.net")
+        assert Config().host_name == "box"
+
     def test_table_style_invalid_falls_back(self, monkeypatch):
         monkeypatch.setenv("KIKUBOT_TABLE_STYLE", "fancy")
         cfg = Config()

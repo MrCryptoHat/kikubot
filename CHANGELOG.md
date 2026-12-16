@@ -16,6 +16,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   their own screen — [docs/agent-status-format.md](docs/agent-status-format.md).
   A docker agent signed in to the host's account shows them too, once
   `DOCKER_AGENT_<NAME>_HOST_ACCOUNT=true` says so.
+- **Which agents run, per group, in one query:** the inline query
+  `sessions <chat_id>` gives the state of every topic in that group with an
+  agent, and the machine's name (`KIKUBOT_HOST_NAME`) for apps that count
+  agents per machine ([format](docs/agent-status-format.md#sessions)).
 - **The agent's terminal as text** for apps that draw it themselves: the
   inline query `screen <chat_id>:<thread_id>` returns what the /agent photo
   shows (colours, cursor, size), and `back=<N>` adds history above it.
