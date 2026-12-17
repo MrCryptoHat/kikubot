@@ -582,13 +582,19 @@ def test_parse_sessions_target():
 
 @pytest.fixture
 def sessions_env(env, monkeypatch):
-    env.bindings[OWNER][44] = "@7"  # the poll hasn't read it yet
+    env.bindings[OWNER][44] = "@7"  # not read since the bot started
     env.bindings[OWNER][45] = "@8"  # another group
     env.chats[f"{OWNER}:44"] = CHAT
     env.chats[f"{OWNER}:45"] = -100999
     env.bindings[222] = {46: "@9"}  # someone else's agent in the same group
     env.chats["222:46"] = CHAT
-    states = {"@5": "working", "@6": "gone", "@7": None, "@8": "idle", "@9": "idle"}
+    states = {
+        "@5": "working",
+        "@6": "gone",
+        "@7": "unknown",
+        "@8": "idle",
+        "@9": "idle",
+    }
     monkeypatch.setattr(inline_status, "agent_state", states.get)
     monkeypatch.setattr(inline_status.config, "host_name", "Server")
     return env
@@ -608,11 +614,11 @@ async def test_sessions_gives_the_state_of_each_own_topic_in_the_group(
     assert [r.id for r in results] == ["sessions.v1.json"]
     data = json.loads(results[0].input_message_content.message_text)
     assert data.pop("ts") > 0
-    # 44 (never read) and 45 (another group) and 46 (another user's) are out.
+    # 45 (another group) and 46 (another user's) are out.
     assert data == {
         "v": 1,
         "host": "Server",
-        "topics": {"42": "working", "43": "gone"},
+        "topics": {"42": "working", "43": "gone", "44": "unknown"},
     }
     assert query.answer.call_args.kwargs == {
         "cache_time": inline_status.SESSIONS_CACHE_SEC,

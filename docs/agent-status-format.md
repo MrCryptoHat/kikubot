@@ -199,13 +199,16 @@ for each:
 |---|---|
 | `ts` | unix seconds the answer was built |
 | `host` | the machine the bot runs on: `KIKUBOT_HOST_NAME`, else its short hostname. A client that talks to several bots counts live agents per machine by it |
-| `topics` | `message_thread_id` → `state` as in the [status](#typed-core) (`working`, `idle`, `waiting`, `gone`), for each topic of that chat where the asking user has an agent bound |
+| `topics` | `message_thread_id` → `state` as in the [status](#typed-core) (`working`, `idle`, `waiting`, `gone`) or `unknown`, for each topic of that chat where the asking user has an agent bound |
 
-A topic with no agent bound is missing, and so is one the bot hasn't read
-yet (in the first seconds after it starts): treat a missing topic as one
-without an agent, like `gone`. A group where this bot has no agents of the
-user gets `"topics": {}`, so ask the bot that serves the group. Built from
-the same caches as `status`; answers are `is_personal` with `cache_time` 5 s.
+Every topic with an agent bound is in `topics`, so only `gone` means no agent
+running; treat a missing topic the same way. Where the status leaves `state`
+out, this list does not: when the bot's last read of the agent's screen is
+older than usual (a busy machine slowed it down), it keeps the state read
+then, and before the first read after the bot starts it says `unknown`. A
+group where this bot has no agents of the user gets `"topics": {}`, so ask
+the bot that serves the group. Built from the same caches as `status`;
+answers are `is_personal` with `cache_time` 5 s.
 
 ## Screen
 

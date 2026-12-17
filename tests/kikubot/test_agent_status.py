@@ -279,6 +279,25 @@ def test_stale_pane_says_nothing(env, monkeypatch):
     assert agent_status.build_status("@5", now=NOW).state is None
 
 
+def test_sessions_state_keeps_the_last_capture_of_any_age(env, monkeypatch):
+    # A stalled poll must not read as every agent gone (inline `sessions`).
+    env.sm.working = True
+    agent_status.note_pane("@5", "❯ \n")
+    real = time.monotonic
+    monkeypatch.setattr(
+        agent_status.time,
+        "monotonic",
+        lambda: real() + agent_status.PANE_FRESH_SEC * 10,
+    )
+    assert agent_status.agent_state("@5") == "working"
+
+
+def test_sessions_state_before_the_first_capture_is_unknown(env):
+    assert agent_status.agent_state("@5") == "unknown"
+    agent_status.note_pane("@5", None)
+    assert agent_status.agent_state("@5") == "gone"
+
+
 def test_a_failing_provider_does_not_sink_the_card(env, monkeypatch):
     def boom(src):
         raise RuntimeError("x")

@@ -815,29 +815,38 @@ ITEM_PROVIDERS: list[ItemProvider] = [
 # --- assembly ---------------------------------------------------------------
 
 
-def _state(binding: str, runtime: str) -> tuple[str | None, str | None]:
-    """(state, pane) from the poll's last capture."""
+def _pane_state(binding: str, pane: str | None) -> str:
     from .session import session_manager
     from .terminal_parser import is_interactive_ui
 
+    if not pane:
+        return "gone"
+    if is_interactive_ui(pane):
+        return "waiting"
+    if session_manager.is_agent_working(binding, pane):
+        return "working"
+    return "idle"
+
+
+def _state(binding: str, runtime: str) -> tuple[str | None, str | None]:
+    """(state, pane) from the poll's last capture."""
     note = _panes.get(binding)
     if note is None or time.monotonic() - note[0] > PANE_FRESH_SEC:
         return None, None
     pane = note[1]
-    if not pane:
-        return "gone", None
-    if is_interactive_ui(pane):
-        return "waiting", pane
-    if session_manager.is_agent_working(binding, pane):
-        return "working", pane
-    return "idle", pane
+    return _pane_state(binding, pane), pane or None
 
 
-def agent_state(binding: str) -> str | None:
-    """``state`` of status.v1 for a binding, from the poll's last capture."""
-    from .session import session_manager
+def agent_state(binding: str) -> str:
+    """A bound topic's state for the inline ``sessions`` list — never missing.
 
-    return _state(binding, session_manager.window_runtime(binding))[0]
+    Unlike the status, a capture of any age counts: a stalled poll (tmux
+    taking 10-25 s on a loaded machine) must not read as every agent gone to a
+    client that dims a topic it gets no state for. ``unknown`` until the first
+    capture after the bot starts.
+    """
+    note = _panes.get(binding)
+    return "unknown" if note is None else _pane_state(binding, note[1])
 
 
 def pending_ask(binding: str) -> tuple[Ask, WidgetView] | None:

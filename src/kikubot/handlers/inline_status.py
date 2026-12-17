@@ -136,17 +136,15 @@ def parse_sessions_target(query: str) -> int | None:
 def sessions_json(user_id: int, chat_id: int) -> str:
     """``sessions.v1.json``: the state of each of the user's topics in that chat.
 
-    Only the user's OWN bindings, like ``status``. A topic the poll hasn't
-    read lately (the bot just started) is left out, as ``state`` is missing
-    from its status: the client draws a missing topic as one without an agent.
+    Only the user's OWN bindings, like ``status``. Every bound topic is in it
+    (``agent_state`` always has an answer): the client draws a missing topic
+    as one without an agent, so a stalled poll must not drop any.
     """
     topics: dict[str, str] = {}
     for uid, thread_id, binding in session_manager.iter_thread_bindings():
         if uid != user_id or session_manager.resolve_chat_id(uid, thread_id) != chat_id:
             continue
-        state = agent_state(binding)
-        if state is not None:
-            topics[str(thread_id)] = state
+        topics[str(thread_id)] = agent_state(binding)
     payload = {
         "v": 1,
         "ts": int(time.time()),
