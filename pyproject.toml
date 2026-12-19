@@ -33,6 +33,7 @@ dependencies = [
     # idna floor: <3.15 is CVE-flagged (PYSEC-2026-215); a transitive dep, so
     # pinned here to force the fixed version at lock time.
     "idna>=3.15",
+    "websockets>=17.4",
 ]
 
 [project.scripts]

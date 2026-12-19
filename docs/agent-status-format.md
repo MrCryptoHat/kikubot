@@ -27,6 +27,7 @@ JSON described here. Nothing in it is specific to one client.
 | `screen <chat_id>:<thread_id> [back=<N>]` | the agent's terminal as text, see [Screen](#screen) |
 | `keys <chat_id>:<thread_id> <seq> <token> … .` | press keys in that terminal, answered with its screen, see [Keys](#keys) |
 | `role <chat_id>:<thread_id>` | `role.v1.json`: the topic's role text, for the role editor, see [Role](#role) |
+| `voice <chat_id>:<thread_id> <message_id>` | `voice.v1.json`: how a voice call with a Codex agent started, see [voice-format.md](voice-format.md) |
 | empty, `status`, or a name | one card per agent of the asking user, filtered by name |
 
 `chat_id` is the Bot API form (`-100…`), `thread_id` the topic's

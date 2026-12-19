@@ -8,7 +8,8 @@ size, optionally with lines of history above the visible screen.
 - ``SCREEN_FORMAT`` / ``parse_screen_output`` — one tmux call captures the
   pane and then prints this format line; both transports parse it here.
 - ``screen_messages`` — the inline answer: a meta JSON, then the text cut into
-  ``{"d": "..."}`` JSON chunks that each fit one ``message_text``. JSON keeps
+  ``{"d": "..."}`` JSON chunks that each fit one ``message_text``
+  (``json_chunks`` / ``json_part``, also used by inline ``voice``). JSON keeps
   ESC and leading spaces intact through Telegram; characters Telegram might
   drop or alter (controls, format and private-use characters) are escaped.
 """
@@ -128,8 +129,12 @@ def _cost(text: str) -> int:
     return sum(_units(_escape(c)) for c in text)
 
 
-def _chunks(text: str) -> list[str]:
-    """``text`` as JSON-escaped pieces of at most ``_CHUNK_BUDGET`` units."""
+def json_chunks(text: str) -> list[str]:
+    """``text`` as JSON-escaped pieces of at most ``_CHUNK_BUDGET`` units.
+
+    Each goes out wrapped as ``{"d":"<piece>"}`` (``json_part``); the inline
+    ``voice`` answer splits a long SDP the same way.
+    """
     out: list[str] = []
     cur: list[str] = []
     size = 0
@@ -144,6 +149,11 @@ def _chunks(text: str) -> list[str]:
     if cur:
         out.append("".join(cur))
     return out
+
+
+def json_part(piece: str) -> str:
+    """One ``json_chunks`` piece as the message text a client parses."""
+    return f"{_ENVELOPE_HEAD}{piece}{_ENVELOPE_TAIL}"
 
 
 def _fit(screen: PaneScreen, max_parts: int) -> tuple[str, int]:
@@ -224,7 +234,7 @@ def screen_messages(
         }
         return [("screen", json.dumps(meta, separators=(",", ":")))]
     text, back = _fit(screen, max_parts)
-    parts = _chunks(text)
+    parts = json_chunks(text)
     truncated = len(parts) > max_parts
     parts = parts[:max_parts]
     meta = {
@@ -237,8 +247,5 @@ def screen_messages(
         **(extra or {}),
     }
     out = [("screen", json.dumps(meta, separators=(",", ":")))]
-    out += [
-        (f"screen.{i}", f"{_ENVELOPE_HEAD}{p}{_ENVELOPE_TAIL}")
-        for i, p in enumerate(parts, 1)
-    ]
+    out += [(f"screen.{i}", json_part(p)) for i, p in enumerate(parts, 1)]
     return out

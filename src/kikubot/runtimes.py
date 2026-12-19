@@ -526,10 +526,12 @@ class AgentRuntime(abc.ABC):
         truth (see that helper: a claude living in ``~/.npm-global/bin``
         vanished from the picker while its windows launched fine).
         """
+        return self.cli_binary() is not None
+
+    def cli_binary(self) -> str | None:
+        """Absolute path of this runtime's CLI binary (None: not installed)."""
         parts = self.cli_command().split()
-        if not parts:
-            return False
-        return _resolve_cli_binary(parts[0]) is not None
+        return _resolve_cli_binary(parts[0]) if parts else None
 
     async def cli_version(self) -> str | None:
         """First line of ``<cli> --version`` output (None if the probe fails).
@@ -541,10 +543,7 @@ class AgentRuntime(abc.ABC):
         the moment those anchors need re-verification, so it must not pass
         unnoticed.
         """
-        parts = self.cli_command().split()
-        if not parts:
-            return None
-        binary = _resolve_cli_binary(parts[0])
+        binary = self.cli_binary()
         if binary is None:
             # Un-resolvable binary (also under the service PATH divergence
             # _resolve_cli_binary covers) — a relative exec would fail anyway.
@@ -591,6 +590,9 @@ class AgentRuntime(abc.ABC):
     #: attach landed, polled by ``session_manager.send_composer_image``.
     native_image_input: bool = False
     composer_image_token: str = ""
+    #: The CLI can take a phone's voice call into a live session
+    #: (``codex_voice``: its app-server attaches a WebRTC call to a thread).
+    voice_calls: bool = False
 
     def image_marker(self, path: str) -> str:
         """Text-marker form for a text-marker runtime (native_image_input=False)."""
@@ -1079,6 +1081,7 @@ class CodexRuntime(AgentRuntime):
     # sandbox). See session_manager.send_composer_image + media.photo_handler.
     native_image_input = True
     composer_image_token = "[Image #"
+    voice_calls = True
 
     def __init__(self) -> None:
         # rollout path -> its session_meta.cwd (immutable per file); avoids
