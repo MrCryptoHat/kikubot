@@ -344,8 +344,7 @@ def _count_claude_ancestors(
 ) -> int | None:
     """Number of Claude processes in a process's ancestor chain (incl. itself).
 
-    Returns ``None`` only when the chain can't be read at all (no ``/proc``
-    AND no working ``ps``) — the check is then skipped.
+    ``None`` when the chain can't be read at all (see ``_ancestor_chain``).
 
     A SessionStart hook fired by the tmux pane's *own* interactive Claude has
     exactly one such ancestor: ``kikubot hook → [sh -c] → claude → pane-shell →
@@ -355,6 +354,25 @@ def _count_claude_ancestors(
     the window↔session map: the moment the nested invocation exits, the map
     still points at its (now dead) session, so the pane's real Claude session
     goes unmonitored and the bound Telegram topic falls silent.
+    """
+    walk = _ancestor_chain(proc_root, start_pid)
+    return None if walk is None else _claude_count(walk[0])
+
+
+def _claude_count(chain: list[tuple[int, str]]) -> int:
+    names = _claude_process_names()
+    return sum(1 for _pid, name in chain if name in names)
+
+
+def _ancestor_chain(
+    proc_root: Path = Path("/proc"), start_pid: int | None = None
+) -> tuple[list[tuple[int, str]], bool] | None:
+    """``(pid, process name)`` of a process and its ancestors, nearest first,
+    and whether the walk reached the top (``False``: an ancestor couldn't be
+    read, so the chain is cut short).
+
+    Returns ``None`` only when the chain can't be read at all (no ``/proc``
+    AND no working ``ps``) — the checks built on it are then skipped.
 
     Two ways to walk the chain because ``/proc`` is Linux-only: reading it
     kept the guard free on the server while macOS got ``None`` — the guard
@@ -364,11 +382,9 @@ def _count_claude_ancestors(
         read_parent = functools.partial(_proc_parent, proc_root)
     else:
         read_parent = _ps_parent
-    names = _claude_process_names()
-    count = 0
+    chain: list[tuple[int, str]] = []
     pid = os.getpid() if start_pid is None else start_pid
     seen: set[int] = set()
-    first = True
     while pid > 1 and pid not in seen:
         seen.add(pid)
         entry = read_parent(pid)
@@ -376,13 +392,12 @@ def _count_claude_ancestors(
             # Can't read even our OWN process — no usable mechanism here, so
             # say "unknown" rather than claim a count of 0 (which reads as
             # "not nested" and would let a nested claude clobber the map).
-            return None if first else count
+            # An ancestor: the chain so far, marked cut short.
+            return (chain, False) if chain else None
         name, ppid = entry
-        first = False
-        if name in names:
-            count += 1
+        chain.append((pid, name))
         pid = ppid
-    return count
+    return chain, True
 
 
 def _find_kikubot_path() -> str:
@@ -756,7 +771,8 @@ def hook_main() -> None:
     # a subagent, `! claude …`) inherits TMUX_PANE and would otherwise clobber
     # the pane's session_map entry — leaving the real session unmonitored once
     # the nested one exits. Only the pane's top-level Claude owns the slot.
-    claude_ancestors = _count_claude_ancestors()
+    walk = _ancestor_chain()
+    claude_ancestors = None if walk is None else _claude_count(walk[0])
     if claude_ancestors is not None and claude_ancestors > 1:
         logger.info(
             "Nested claude invocation (%d claude ancestors); not updating "
@@ -780,22 +796,46 @@ def hook_main() -> None:
             "-t",
             pane_id,
             "-p",
-            "#{session_name}:#{window_id}:#{window_name}",
+            "#{session_name}:#{window_id}:#{pane_pid}:#{window_name}",
         ],
         capture_output=True,
         text=True,
     )
     raw_output = result.stdout.strip()
-    # Expected format: "session_name:@id:window_name"
-    parts = raw_output.split(":", 2)
-    if len(parts) < 3:
+    # Expected format: "session_name:@id:pane_pid:window_name" (a window name
+    # may hold ':', a tmux session name can't)
+    parts = raw_output.split(":", 3)
+    if len(parts) < 4 or not parts[2].isdigit():
         logger.warning(
-            "Failed to parse session:window_id:window_name from tmux (pane=%s, output=%s)",
+            "Failed to parse session:window_id:pane_pid:window_name from tmux "
+            "(pane=%s, output=%s)",
             pane_id,
             raw_output,
         )
         return
-    tmux_session_name, window_id, window_name = parts
+    tmux_session_name, window_id, pane_pid, window_name = parts
+
+    # A `claude -p` under a process that left the pane's tree — `(cmd &)`,
+    # nohup, setsid: its parent exits and init adopts it — has no pane Claude
+    # above it, so it counts ONE claude (itself) and passes the check above.
+    # It still carries TMUX_PANE, and each such run took the window's map slot:
+    # the topic stayed silent while its agent kept answering. The pane's own
+    # Claude always descends from the pane's process. Only a walk that reached
+    # the top proves it doesn't: one cut short (`ps` timing out on a loaded
+    # Mac) would silence the real session instead.
+    if (
+        walk is not None
+        and walk[1]
+        and claude_ancestors == 1
+        and int(pane_pid) not in {pid for pid, _name in walk[0]}
+    ):
+        logger.info(
+            "claude outside pane %s's process tree; not updating session_map "
+            "for session %s",
+            pane_id,
+            session_id,
+        )
+        return
     # Key uses window_id for uniqueness
     session_window_key = f"{tmux_session_name}:{window_id}"
 

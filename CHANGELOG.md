@@ -90,6 +90,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- A topic no longer goes silent while its agent runs `claude -p` from a job it
+  sent to the background with `(cmd &)` or `nohup`. Such a job leaves the
+  agent's process tree, so each `claude -p` in it took the topic over from the
+  agent, and the agent's replies stopped reaching the chat.
 - A topic now remembers its own conversations. Bringing an agent back (🔄,
   a dead window, `KIKUBOT_AUTO_RESUME_AGENTS` after a reboot) used to take
   the folder's newest session, which in a folder shared by several topics

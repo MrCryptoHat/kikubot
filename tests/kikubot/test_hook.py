@@ -545,7 +545,10 @@ class TestHookMainValidation:
     ) -> None:
         # A nested `claude -p` (2+ claude ancestors) must leave session_map alone.
         monkeypatch.setenv("KIKUBOT_DIR", str(tmp_path))
-        monkeypatch.setattr("kikubot.hook._count_claude_ancestors", lambda: 2)
+        monkeypatch.setattr(
+            "kikubot.hook._ancestor_chain",
+            lambda: ([(9, "kikubot"), (8, "claude"), (5, "claude"), (4, "bash")], True),
+        )
         self._run_hook_main(
             monkeypatch,
             {
@@ -556,6 +559,84 @@ class TestHookMainValidation:
             tmux_pane="%34",
         )
         assert not (tmp_path / "session_map.json").exists()
+
+
+# The pane's own Claude: kikubot hook -> sh -> claude -> the pane's shell.
+_PANE_PID = 4242
+_PANE_CLAUDE_CHAIN = [(9, "kikubot"), (8, "sh"), (7, "claude"), (_PANE_PID, "bash")]
+
+
+class TestPaneTree:
+    """Only a Claude inside the pane's own process tree takes the map slot.
+
+    A `claude -p` under a process that left the tree (`(cmd &)`, nohup) has no
+    pane Claude above it, so the nested count sees one claude — itself — while
+    TMUX_PANE still names the agent's window.
+    """
+
+    SID = "550e8400-e29b-41d4-a716-446655440000"
+
+    def _run(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        walk: tuple[list[tuple[int, str]], bool] | None,
+        tmux_out: str = f"kikubot:@3:{_PANE_PID}:project",
+    ) -> dict:
+        monkeypatch.setenv("KIKUBOT_DIR", str(tmp_path))
+        monkeypatch.setenv("TMUX_PANE", "%7")
+        monkeypatch.setenv("KIKUBOT_AGENT_BRIEF", "0")
+        monkeypatch.setattr("kikubot.hook._ancestor_chain", lambda: walk)
+        monkeypatch.setattr(
+            "kikubot.hook.subprocess.run",
+            lambda *a, **kw: subprocess.CompletedProcess(
+                a[0], 0, stdout=tmux_out + "\n", stderr=""
+            ),
+        )
+        monkeypatch.setattr(sys, "argv", ["kikubot", "hook"])
+        payload = {
+            "session_id": self.SID,
+            "cwd": "/home/user/project",
+            "hook_event_name": "SessionStart",
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        hook_main()
+        map_file = tmp_path / "session_map.json"
+        return json.loads(map_file.read_text()) if map_file.exists() else {}
+
+    def test_the_panes_own_claude_takes_the_slot(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        got = self._run(monkeypatch, tmp_path, (_PANE_CLAUDE_CHAIN, True))
+        assert got["kikubot:@3"]["session_id"] == self.SID
+
+    def test_claude_p_adopted_by_init_leaves_the_map(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # `(./run job &)` in a Bash tool call: the job's node outlived its
+        # shell, systemd adopted it, the claude -p it runs reaches no pane.
+        orphan = [(9, "kikubot"), (8, "sh"), (7, "claude"), (6, "node"), (2, "systemd")]
+        assert self._run(monkeypatch, tmp_path, (orphan, True)) == {}
+
+    def test_a_walk_cut_short_still_takes_the_slot(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # An unreadable ancestor (ps timing out) proves nothing: refusing here
+        # would silence the real session instead.
+        cut = [(9, "kikubot"), (8, "sh"), (7, "claude")]
+        got = self._run(monkeypatch, tmp_path, (cut, False))
+        assert got["kikubot:@3"]["session_id"] == self.SID
+
+    def test_window_name_may_hold_a_colon(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        got = self._run(
+            monkeypatch,
+            tmp_path,
+            (_PANE_CLAUDE_CHAIN, True),
+            tmux_out=f"kikubot:@3:{_PANE_PID}:demo:api",
+        )
+        assert got["kikubot:@3"]["window_name"] == "demo:api"
 
 
 class TestAgentBrief:
@@ -574,11 +655,13 @@ class TestAgentBrief:
     ) -> str:
         monkeypatch.setenv("KIKUBOT_DIR", str(tmp_path))
         monkeypatch.setenv("TMUX_PANE", "%7")
-        monkeypatch.setattr("kikubot.hook._count_claude_ancestors", lambda: 1)
+        monkeypatch.setattr(
+            "kikubot.hook._ancestor_chain", lambda: (_PANE_CLAUDE_CHAIN, True)
+        )
         monkeypatch.setattr(
             "kikubot.hook.subprocess.run",
             lambda *a, **kw: subprocess.CompletedProcess(
-                a[0], 0, stdout=f"{session_name}:@3:project\n", stderr=""
+                a[0], 0, stdout=f"{session_name}:@3:{_PANE_PID}:project\n", stderr=""
             ),
         )
         monkeypatch.setattr(sys, "argv", ["kikubot", "hook"])
