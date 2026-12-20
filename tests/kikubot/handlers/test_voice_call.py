@@ -50,6 +50,16 @@ class _FakeSM:
     def _is_docker_binding(value):
         return value.startswith("docker:")
 
+    workspace = None  # a container agent's workspace on the host, in tests
+
+    def resolve_agent_file_path(self, binding, raw):
+        from pathlib import Path
+
+        if binding.startswith("docker:"):
+            rel = raw.removeprefix("/workspace/")
+            return self.workspace / rel if self.workspace else None
+        return Path(raw)
+
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch):
@@ -167,7 +177,7 @@ async def test_a_resent_piece_after_the_answer_returns_it(env) -> None:
         ("K3J9X0ABCD", 1, 2, "abcd"),
         (OID, 3, 2, "abcd"),  # i past n
         (OID, 0, 2, "abcd"),
-        (OID, 1, 17, "abcd"),  # n over 16
+        (OID, 1, 25, "abcd"),  # n over 24
         (OID, 1, 2, "a" * 201),  # piece too long
         (OID, 1, 2, "ab+/"),  # not base64url
     ],
@@ -374,3 +384,50 @@ def test_long_sdp_goes_in_parts() -> None:
 def test_short_sdp_is_one_message() -> None:
     msgs = voice_call.voice_messages({"v": 1, "ok": True, "sdp": ANSWER})
     assert len(msgs) == 1 and json.loads(msgs[0][1])["sdp"] == ANSWER
+
+
+async def test_the_callers_style_rides_with_the_offer(env) -> None:
+    body = json.dumps({"sdp": OFFER, "style": "Коротко, на «ты», без воды."})
+    await _send(_pack(body))
+    await _settle()
+    [(_, _, offer, _, note)] = env.calls
+    assert offer == OFFER
+    assert note.endswith("Коротко, на «ты», без воды.")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps({"sdp": OFFER, "style": "x" * 2001}),  # not a style any more
+        json.dumps({"style": "short"}),  # no offer
+        json.dumps(["v=0"]),
+        json.dumps({"sdp": "hello", "style": ""}),
+    ],
+)
+async def test_a_bad_offer_with_a_style_is_bad_offer(env, body) -> None:
+    states = await _send(_pack(body, size=200))
+    assert states[-1]["error"] == "bad_offer"
+    assert env.calls == []
+
+
+async def test_the_agents_folder_has_its_own_voice_instructions(env, tmp_path) -> None:
+    env.window_states["@5"].cwd = str(tmp_path)
+    (tmp_path / ".kikubot").mkdir()
+    (tmp_path / ".kikubot" / "voice.md").write_text("Не читай вслух номера заказов.\n")
+    body = json.dumps({"sdp": OFFER, "style": "Коротко."})
+    await _send(_pack(body))
+    await _settle()
+    [(_, _, _, _, note)] = env.calls
+    # The bot's note, then the folder's instructions, then the caller's style.
+    assert note.index("Не читай вслух номера заказов.") < note.index("Коротко.")
+
+
+def test_folder_voice_instructions_absent_long_or_in_a_container(env, tmp_path) -> None:
+    assert voice_call._folder_voice("@5", str(tmp_path)) == ""  # no file
+    (tmp_path / ".kikubot").mkdir()
+    (tmp_path / ".kikubot" / "voice.md").write_text("x" * 3000)
+    assert len(voice_call._folder_voice("@5", str(tmp_path))) == 2000
+    env.workspace = tmp_path  # a container agent: its workspace on the host
+    assert voice_call._folder_voice("docker:box", None) == "x" * 2000
+    env.workspace = None
+    assert voice_call._folder_voice("docker:box", None) == ""

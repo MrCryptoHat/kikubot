@@ -55,7 +55,14 @@ _OFFER_POLL_SEC = 0.05
 # message_text holds 4096 UTF-16 units; past this the SDP goes in parts.
 _ONE_MESSAGE_UNITS = 4000
 _KEEP_MAX = 32
-MAX_PIECES = 16
+MAX_PIECES = 24
+# The caller's speech style rides with the offer (the client keeps it, so
+# every bot gets the same); past this it is not a style any more.
+MAX_STYLE_CHARS = 2000
+# An agent's own instructions for its voice, in its folder; only this much of
+# the file is read.
+FOLDER_VOICE_FILE = ".kikubot/voice.md"
+MAX_FOLDER_VOICE_CHARS = 2000
 # An inline query is at most 256 characters; this leaves room for the rest.
 MAX_PIECE_CHARS = 200
 
@@ -113,12 +120,12 @@ def _state(offer: _Offer) -> dict[str, object]:
     return {"v": 1, "state": "pending"}
 
 
-def _assemble(offer: _Offer) -> str | None:
-    """The SDP the pieces spell, or None if it isn't one.
+def _assemble(offer: _Offer) -> tuple[str, str] | None:
+    """The SDP and the speech style the pieces spell, or None if they don't.
 
     The pieces are slices of one base64url string (no padding) of the raw
-    deflate of the SDP. The inflate is capped, so a small bomb can't grow
-    past the offer limit.
+    deflate of either the SDP itself or JSON ``{"sdp": …, "style": …}``. The
+    inflate is capped, so a small bomb can't grow past the offer limit.
     """
     text = "".join(offer.pieces[i] for i in range(1, offer.total + 1))
     try:
@@ -127,10 +134,60 @@ def _assemble(offer: _Offer) -> str | None:
         raw = inflate.decompress(packed, codex_voice.MAX_OFFER_BYTES + 1)
         if inflate.unconsumed_tail or len(raw) > codex_voice.MAX_OFFER_BYTES:
             return None
-        sdp = raw.decode()
+        body = raw.decode()
+        sdp, style = body, ""
+        if body.lstrip().startswith("{"):
+            parsed = json.loads(body)
+            if not isinstance(parsed, dict):
+                return None
+            sdp, style = parsed.get("sdp"), parsed.get("style") or ""
+            if not isinstance(sdp, str) or not isinstance(style, str):
+                return None
     except (ValueError, zlib.error, UnicodeDecodeError):
         return None
-    return sdp if codex_voice.is_sdp_offer(sdp) else None
+    style = style.strip()
+    if len(style) > MAX_STYLE_CHARS or not codex_voice.is_sdp_offer(sdp):
+        return None
+    return sdp, style
+
+
+def _folder_voice(binding: str, cwd: str | None) -> str:
+    """The agent's own instructions for its voice, from ``FOLDER_VOICE_FILE``.
+
+    Pronunciation, tone, what not to read aloud: things for the voice, not
+    for the agent (whose CLAUDE.md is about the work). A container agent's
+    file is under its workspace, resolved like a sent file.
+    """
+    docker = session_manager._is_docker_binding(binding)
+    if not docker and not cwd:
+        return ""
+    raw = f"/workspace/{FOLDER_VOICE_FILE}" if docker else f"{cwd}/{FOLDER_VOICE_FILE}"
+    path = session_manager.resolve_agent_file_path(binding, raw)
+    if path is None:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read(MAX_FOLDER_VOICE_CHARS + 1).strip()
+    except OSError:
+        return ""
+    if len(text) > MAX_FOLDER_VOICE_CHARS:
+        logger.warning("voice: %s over %d chars, cut", path, MAX_FOLDER_VOICE_CHARS)
+        text = text[:MAX_FOLDER_VOICE_CHARS]
+    return text
+
+
+def _with_style(note: str, folder: str, style: str) -> str:
+    """The voice's note, plus the agent's own voice instructions, plus how
+    the caller likes to be spoken to (last: it is about manner, the same for
+    every agent)."""
+    if folder:
+        note += f"\n\nThis agent's instructions for its voice: {folder}"
+    if style:
+        note += (
+            "\n\nHow the user wants you to speak, in their own words (set in"
+            f" their app, the same for every agent): {style}"
+        )
+    return note
 
 
 def _voice_note(binding: str, cwd: str) -> str:
@@ -149,7 +206,12 @@ def _voice_note(binding: str, cwd: str) -> str:
 
 
 async def _start(
-    bot: Bot | None, user_id: int, chat_id: int, thread_id: int, offer: str
+    bot: Bot | None,
+    user_id: int,
+    chat_id: int,
+    thread_id: int,
+    offer: str,
+    style: str = "",
 ) -> dict:
     """The final answer for an offer: the call's SDP or what stopped it.
 
@@ -167,6 +229,7 @@ async def _start(
     route = voice_route(runtime, binding)
     state = session_manager.window_states.get(binding)
     name = session_manager.get_display_name(binding)
+    folder_voice = _folder_voice(binding, state.cwd if state else None)
     try:
         if route == "direct":
             binary = runtime.cli_binary()
@@ -177,7 +240,7 @@ async def _start(
                 state.cwd,
                 offer,
                 thread_id=state.session_id or None,
-                note=_voice_note(binding, state.cwd),
+                note=_with_style(_voice_note(binding, state.cwd), folder_voice, style),
             )
         elif route == "relay" and bot is not None:
             binary = get_runtime(CODEX_RUNTIME).cli_binary()
@@ -197,7 +260,11 @@ async def _start(
                 offer,
                 cwd=str(relay_dir),
                 instructions=voice_relay.relay_instructions(name),
-                note=voice_relay.voice_note(name, config.host_name, folder),
+                note=_with_style(
+                    voice_relay.voice_note(name, config.host_name, folder),
+                    folder_voice,
+                    style,
+                ),
                 memory=voice_relay.voice_memory(
                     await voice_relay.recent_history(binding)
                 ),
@@ -214,10 +281,15 @@ async def _start(
 
 
 async def _run(
-    offer: _Offer, bot: Bot | None, user_id: int, chat_id: int, sdp: str
+    offer: _Offer,
+    bot: Bot | None,
+    user_id: int,
+    chat_id: int,
+    sdp: str,
+    style: str,
 ) -> None:
     try:
-        answer = await _start(bot, user_id, chat_id, offer.thread_id, sdp)
+        answer = await _start(bot, user_id, chat_id, offer.thread_id, sdp, style)
     except Exception:  # a protocol change after a Codex update, and the like
         logger.exception("voice: start failed")
         answer = _failed("failed")
@@ -324,15 +396,15 @@ async def answer_voice_piece(
         else:
             offer.pieces[index] = data
             if len(offer.pieces) == offer.total:
-                sdp = _assemble(offer)
-                if sdp is None:
+                unpacked = _assemble(offer)
+                if unpacked is None:
                     logger.info(
                         "voice: offer in thread %s: not an SDP offer", thread_id
                     )
                     _finish(offer, _failed("bad_offer"))
                 else:
                     offer.task = asyncio.create_task(
-                        _run(offer, bot, user_id, chat_id, sdp)
+                        _run(offer, bot, user_id, chat_id, *unpacked)
                     )
     await _reply(query, _state(offer))
 

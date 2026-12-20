@@ -46,10 +46,15 @@ The SDP offer needs:
 - no wait for ICE gathering: OpenAI's side is ICE-lite with public
   addresses.
 
-Encode it as the raw deflate of its UTF-8 bytes, then base64url without `=`
-(Python reads it back with
+The payload is the SDP itself, or JSON `{"sdp": "v=0…", "style": "…"}` when
+the user has set how the voice should speak. The client keeps that style, so
+every bot gets the same one; up to 2,000 characters. The bot adds it to the
+voice's opening note for any agent.
+
+Encode the payload as the raw deflate of its UTF-8 bytes, then base64url
+without `=` (Python reads it back with
 `zlib.decompress(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)), -15)`).
-Cut that string into n slices of at most 200 characters, n ≤ 16. A 1.4 KB
+Cut that string into n slices of at most 200 characters, n ≤ 24. A 1.4 KB
 offer deflates to about 650 bytes, which makes 5 pieces. Send each slice as
 an inline query:
 
@@ -61,7 +66,8 @@ voice <chat_id>:<thread_id> up <id> <i>/<n> <data>
 - `i` counts from 1;
 - the bot joins the `data` values in order of `i`.
 
-The unpacked offer must start with `v=0` and be at most 64 KB.
+The unpacked payload must be at most 64 KB, and its SDP must start with
+`v=0`.
 
 Send every piece at once and resend the ones with no answer within 3 s: a
 repeated piece is no error. Each piece is answered at once with the offer's
@@ -109,7 +115,7 @@ about 1.5 KB and fit one message.
 | `no_offer` | this bot has no such offer from you: another bot serves the group, the ids are wrong, or it was forgotten (a minute after the answer was ready, or a minute after the last piece of an offer that never completed) |
 | `no_agent` | the topic has no live agent session of yours in that group |
 | `no_voice` | the topic's agent can't take calls (neither Codex nor Claude Code), or Codex isn't installed |
-| `bad_offer` | a malformed piece, pieces that disagree, or not an SDP offer of at most 64 KB once unpacked |
+| `bad_offer` | a malformed piece, pieces that disagree, or a payload that isn't an SDP offer (or the JSON with one and a style of at most 2,000 characters) of at most 64 KB once unpacked |
 | `busy` | another call is starting; the bot starts one at a time |
 | `timeout` | no answer from Codex within 30 s |
 | `failed` | Codex refused or its protocol changed (the bot's log says which) |
@@ -132,6 +138,16 @@ map of the machine. The bot adds a note on whose voice it is: the agent's
 name, the machine (`KIKUBOT_HOST_NAME`) and the folder. Without the note,
 asked where it runs, the model answered by itself as a generic cloud
 assistant, and the call felt like a fresh session.
+
+## An agent's own instructions for its voice
+
+A file `.kikubot/voice.md` in the agent's folder (a container agent: in its
+workspace) holds what its voice should know: how to say things, what not to
+read aloud, its tone. The bot reads up to 2,000 characters of it at the start
+of each call and adds it to the voice's opening note. The user's style from
+the client comes after it, since that is about manner and the same for every
+agent. The agent's own `CLAUDE.md` is for its work and doesn't reach the
+voice.
 
 ## Notes for maintainers
 
