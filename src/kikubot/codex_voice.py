@@ -32,7 +32,8 @@ itself: when calls break after an update, diff
 and ``DynamicToolSpec`` (the log names the Codex build and the realtime events
 it saw). Verified 2026-12-20 on Codex 0.179.0. A relay thread can't be
 isolated from Codex's built-in tools (realtime refuses explicit isolation), so
-it runs read-only and is told to use nothing else. Contract with the phone:
+it runs read-only with each tool that reaches past it switched off
+(``_RELAY_CONFIG``) and is told to use nothing else. Contract with the phone:
 docs/voice-format.md.
 """
 
@@ -86,6 +87,32 @@ _ASK_TOOL_SPEC = {
 
 # Passes an agent's interim text to the voice while its answer is pending.
 Progress = Callable[[str], Awaitable[None]]
+
+# A relay thread's settings: no deep thinking (it only passes words on), and
+# none of Codex's tools that reach past the relay. Explicit isolation is
+# refused for a thread that runs a call, so these switch them off one by one:
+# shell (exec_command, write_stdin), web, reading images, image generation,
+# memories, skills. What stays can't reach out: JavaScript without files or
+# network, a clock, goals, apply_patch (the sandbox is read-only), and
+# sub-agents, which inherit all of this (verified on Codex 0.179.0: a spawned
+# one had no shell either).
+_RELAY_CONFIG: dict[str, Any] = {
+    "model_reasoning_effort": "low",
+    "features": {
+        "shell_tool": False,
+        "unified_exec": False,
+        "view_image": False,
+        "web_search_request": False,
+        "standalone_web_search": False,
+        "image_generation": False,
+        "memories": False,
+        "request_permissions_tool": False,
+        "tool_suggest": False,
+        "apps": False,
+    },
+    "web_search": "disabled",
+    "skills": {"enabled": False},
+}
 
 # Realtime notifications carry only a threadId: two starts on one thread
 # could swap answers, so one start at a time across the whole bot.
@@ -521,8 +548,7 @@ async def _relay(
             "approvalPolicy": "never",
             "developerInstructions": instructions,
             "dynamicTools": [_ASK_TOOL_SPEC],
-            # A relay only passes words on: no deep thinking, a quick reply.
-            "config": {"model_reasoning_effort": "low"},
+            "config": _RELAY_CONFIG,
         }
         if model:
             params["model"] = model

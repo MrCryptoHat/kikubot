@@ -281,6 +281,10 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
     assert (start["sandbox"], start["approvalPolicy"]) == ("read-only", "never")
     assert (start["cwd"], start["model"]) == ("/w/relay", "small")
     assert start["developerInstructions"] == "pass words on"
+    # Nothing that reaches past the relay: no shell, no web, no images.
+    features = start["config"]["features"]
+    assert features["shell_tool"] is False and features["unified_exec"] is False
+    assert start["config"]["web_search"] == "disabled"
     rt = next(m for m in d.sent if m.get("method") == "thread/realtime/start")["params"]
     assert rt["threadId"] == RELAY
     assert rt["initialItems"] == [
