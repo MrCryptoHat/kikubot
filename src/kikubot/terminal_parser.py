@@ -106,6 +106,9 @@ _MENU_TAIL_WINDOW = 20
 
 # ── UI pattern definitions (order matters — first match wins) ────────────
 
+# A permission dialog's footer, wherever the hint sits in it.
+_ESC_TO_CANCEL = re.compile(r"(?i)\besc to cancel\b")
+
 UI_PATTERNS: list[UIPattern] = [
     UIPattern(
         name="ExitPlanMode",
@@ -151,7 +154,9 @@ UI_PATTERNS: list[UIPattern] = [
             re.compile(r"^\s*Do you want to create \S"),
             re.compile(r"^\s*Do you want to delete \S"),
         ),
-        bottom=(re.compile(r"^\s*Esc to cancel"),),
+        # Through 2.1.34x the footer opened «Esc to cancel · Tab to amend»;
+        # 2.1.353 ends it «tab to amend · … · esc to cancel».
+        bottom=(_ESC_TO_CANCEL,),
     ),
     UIPattern(
         # Permission menu with numbered choices, incl. the folder-trust prompt
@@ -205,7 +210,7 @@ UI_PATTERNS: list[UIPattern] = [
             re.compile(r"^\s*Bash command\s*$"),
             re.compile(r"^\s*This command requires approval"),
         ),
-        bottom=(re.compile(r"^\s*Esc to cancel"),),
+        bottom=(_ESC_TO_CANCEL,),
     ),
     UIPattern(
         name="RestoreCheckpoint",
@@ -620,7 +625,19 @@ def _try_extract_tail(
     topic in interactive mode and started refusing the user's messages —
     exactly the ``esc to interrupt`` trap CLAUDE.md warns about.)
     """
-    end = next((i for i in reversed(range(len(lines))) if lines[i].strip()), None)
+    # Claude Code 2.1.353 draws the input box's top border, labeled with the
+    # session name (``──── my-agent ─``), UNDER a modal too. Read as the
+    # pane's last line it hid every tail_only widget: a hook's «Do you want
+    # to proceed?» never reached the topic (2026-12-20). A border is chrome,
+    # never a widget's footer — skip it; a quote still ends on status rows.
+    end = next(
+        (
+            i
+            for i in reversed(range(len(lines)))
+            if lines[i].strip() and not _is_chrome_separator(lines[i].strip())
+        ),
+        None,
+    )
     if end is None or not any(p.search(lines[end]) for p in pattern.bottom):
         return None
 

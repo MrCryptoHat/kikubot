@@ -103,6 +103,11 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- Permission prompts from Claude Code 2.1.353 reach the topic again, including
+  a hook's «Do you want to proceed?». That version draws the input box's
+  labeled border under the dialog and moved «esc to cancel» to the end of the
+  footer, so the bot saw no dialog and the prompt showed only in a live
+  terminal.
 - The context panel showed a session that compacts early as far fuller than
   it was: «280k of 1.0M» for 112k used. Claude Code now counts its percentage
   against where it compacts (400k for a 1M model by default), so the panel

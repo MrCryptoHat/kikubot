@@ -1412,6 +1412,67 @@ class TestQuotedMenuIsNotLive:
         assert is_interactive_ui(pane) is False
 
 
+# A PreToolUse hook's «ask» as Claude Code 2.1.353 draws it: the footer now
+# ENDS with «esc to cancel», and the input box's top border, labeled with the
+# session name, stays drawn under the dialog as the pane's last row.
+_HOOK_ASK_2_1_353 = (
+    " Bash command\n"
+    " Copy the build output\n"
+    "\n"
+    " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n"
+    " │ cp -r build /home/user/project/out\n"
+    " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n"
+    "\n"
+    " │ Hook PreToolUse:Bash requires confirmation for this command:\n"
+    " │ Copying into a shared folder. [settings]\n"
+    " settings.json to update hooks\n"
+    "\n"
+    " Do you want to proceed?\n"
+    " ❯ 1. Yes\n"
+    "   2. No\n"
+    "\n"
+    " tab to amend · ctrl+x r to report unwanted prompt · esc to cancel\n"
+    + "─" * 60
+    + " my-agent ─\n"
+)
+
+
+class TestPermissionPrompt2_1_353:
+    """Unmatched, the dialog never reached the topic: the owner saw it only in
+    a live terminal (2026-12-20)."""
+
+    def test_hook_ask_detected(self):
+        res = extract_interactive_content(_HOOK_ASK_2_1_353)
+        assert res is not None
+        assert res.name == "PermissionPrompt"
+        assert res.content.startswith(" Do you want to proceed?")
+
+    def test_menu_found_above_the_labeled_border(self):
+        """The tail-only menu match skips the border, not just the dialog's
+        own wording: ChoiceMenu & co. end the pane the same way."""
+        pane = _HOOK_ASK_2_1_353.replace(" Do you want to proceed?\n", "")
+        res = extract_interactive_content(pane)
+        assert res is not None
+        assert res.name == "PermissionPrompt"
+        assert res.content.startswith(" ❯ 1. Yes")
+
+    def test_bash_approval_without_the_question(self):
+        pane = _HOOK_ASK_2_1_353.replace(" Do you want to proceed?\n", "").replace(
+            " ❯ 1. Yes\n   2. No\n", ""
+        )
+        res = extract_interactive_content(pane)
+        assert res is not None
+        assert res.name == "BashApproval"
+
+    def test_quoted_dialog_is_not_a_widget(self):
+        pane = _pane(*_HOOK_ASK_2_1_353.rstrip("\n").split("\n"))
+        assert is_interactive_ui(pane) is False
+
+    def test_idle_box_with_labeled_border_is_not_a_widget(self):
+        pane = "⏺ Готово.\n" + "─" * 60 + " my-agent ─\n❯\xa0\n" + "─" * 70 + "\n"
+        assert is_interactive_ui(pane) is False
+
+
 # The same gate as _TRUST_PROMPT, but as Claude Code 2.1.259 draws it:
 # unnumbered rows and «No, exit» PRESELECTED (captured live 2026-09-04, real
 # path dropped). Kept beside the numbered form — a version bump changed the
