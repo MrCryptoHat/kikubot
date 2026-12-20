@@ -377,6 +377,9 @@ class Config:
             os.getenv("KIKUBOT_USAGE_LIMITS", "false").lower() == "true"
         )
         self.agent_status_dir = self.config_dir / "agent_status"
+        # Codex model of a voice call's relay thread (handlers/voice_relay.py);
+        # empty = Codex's default. A small fast one keeps the hand-off short.
+        self.voice_relay_model = os.getenv("KIKUBOT_VOICE_RELAY_MODEL", "").strip()
         # The machine's name in the inline `sessions` answer: a client that
         # talks to several bots counts live agents per machine by it.
         self.host_name = (

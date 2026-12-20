@@ -1,15 +1,26 @@
 # Voice calls (v1)
 
-A client app can talk by voice to the agent of a topic whose agent runs Codex.
-The phone sends a WebRTC offer, Kiku Bot attaches it to that topic's live Codex
-session and hands back Codex's answer. From then on audio goes between the
-phone and OpenAI directly, billed to the ChatGPT plan Codex is signed in with.
-The voice model passes questions to that Codex session itself and reads the
-answers back. The bot holds no part of the call.
+A client app can talk by voice to the agent of a topic. The phone sends a
+WebRTC offer, Kiku Bot starts the call through Codex and hands back Codex's
+answer. From then on audio goes between the phone and OpenAI directly, billed
+to the ChatGPT plan Codex is signed in with. Codex's app-server attaches a
+call to a thread (`thread/realtime/start`, transport `webrtc`, which needs no
+API key on a ChatGPT login), so Codex must be installed and signed in even
+for a Claude Code topic.
 
-Only Codex sessions take calls: its app-server attaches a call to a thread
-(`thread/realtime/start`, transport `webrtc`, which needs no API key on a
-ChatGPT login). A Claude Code topic answers `no_voice`.
+- **A Codex topic**: the call attaches to that topic's live session. The voice
+  model passes requests to it and reads the answers back. The bot holds no
+  part of the call.
+- **A Claude Code topic**: the call runs on a relay, a hidden Codex session
+  the bot starts for the call. Its one tool, «ask the agent», comes back to
+  the bot. The bot types each request into the agent as a message, posts it
+  silently in the topic (🎙), waits for the agent's turn to end and gives its
+  last text back to the voice. Interim texts reach the voice as they come, so
+  it can say what the agent is doing. An answer taking over 2 minutes is left
+  to the topic. The bot keeps the relay's connection until the call closes,
+  then archives the relay. The relay adds a few seconds per request;
+  `KIKUBOT_VOICE_RELAY_MODEL` picks a small fast Codex model for it.
+- Other runtimes answer `no_voice`.
 
 Everything goes through inline queries to the bot, so no public address is
 needed: a bot at home behind a router serves calls too. Nothing is posted in
@@ -87,7 +98,7 @@ about 1.5 KB and fit one message.
 |---|---|
 | `no_offer` | this bot has no such offer from you: another bot serves the group, the ids are wrong, or it was forgotten (a minute after the answer was ready, or a minute after the last piece of an offer that never completed) |
 | `no_agent` | the topic has no live agent session of yours in that group |
-| `no_voice` | the topic's agent can't take calls (not Codex) |
+| `no_voice` | the topic's agent can't take calls (neither Codex nor Claude Code), or Codex isn't installed |
 | `bad_offer` | a malformed piece, pieces that disagree, or not an SDP offer of at most 64 KB once unpacked |
 | `busy` | another call is starting; the bot starts one at a time |
 | `timeout` | no answer from Codex within 30 s |
@@ -96,11 +107,15 @@ about 1.5 KB and fit one message.
 ## 3. The call
 
 Set the answer as the remote description. The call ends when the phone closes
-its peer connection; the bot does nothing on hang-up. It also ends if the
-Codex daemon restarts (Codex updates itself).
+its peer connection. It also ends if the Codex daemon restarts (Codex updates
+itself), or for a relay after 2 hours.
 
-The voice has the whole power of that Codex session, with the same sandbox
-and permissions as typing into the topic.
+Through a Codex topic the voice has the whole power of that session, with the
+same sandbox and permissions as typing into the topic. Through a relay it has
+what a message to the agent has. The relay itself is read-only and told to
+use nothing but its tool: Codex can't take its own tools away from a thread
+that runs a call. Whatever the agent answers during a call is read by
+OpenAI's voice model.
 
 What the voice model knows: Codex gives it the session's recent turns and a
 map of the machine. The bot adds a note on whose voice it is: the agent's
@@ -113,5 +128,6 @@ assistant, and the call felt like a fresh session.
 The realtime methods are experimental in Codex's protocol. When calls break
 after a Codex update, the bot log names the Codex build and the realtime
 events it saw; compare `codex app-server generate-json-schema --experimental`
-for `thread/realtime/*`. Code: `codex_voice.py`, `handlers/voice_call.py`.
+for `thread/realtime/*` and `DynamicToolSpec`. Code: `codex_voice.py`,
+`handlers/voice_call.py`, `handlers/voice_relay.py`.
 Verified on Codex 0.179.0.

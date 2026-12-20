@@ -9,8 +9,10 @@ Why nothing goes through the topic: a message there showed on every device,
 notified the phone and the watch on each call, and stayed if the caller died
 mid-start. The offer's ICE candidates (the phone's addresses) would also sit in
 the group's history. An inline query reaches only the bot and needs no public
-address, so a bot at home behind a router serves calls too. Only a runtime
-with ``voice_calls`` (Codex) takes them. Contract: docs/voice-format.md.
+address, so a bot at home behind a router serves calls too. A Codex topic
+(``voice_calls``) takes the call into its own session; a Claude Code topic
+(``voice_relay``) through a relay (voice_relay.py). Contract:
+docs/voice-format.md.
 """
 
 from __future__ import annotations
@@ -24,13 +26,19 @@ import time
 import zlib
 from dataclasses import dataclass, field
 
-from telegram import InlineQuery, InlineQueryResultArticle, InputTextMessageContent
+from telegram import (
+    Bot,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+)
 
 from .. import codex_voice
 from ..config import config
 from ..pane_screen import json_chunks, json_part
-from ..runtimes import get_runtime
+from ..runtimes import CODEX_RUNTIME, get_runtime
 from ..session import session_manager
+from . import voice_relay
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +147,14 @@ def _voice_note(binding: str, cwd: str) -> str:
     )
 
 
-async def _start(user_id: int, chat_id: int, thread_id: int, offer: str) -> dict:
-    """The final answer for an offer: the call's SDP or what stopped it."""
+async def _start(
+    bot: Bot | None, user_id: int, chat_id: int, thread_id: int, offer: str
+) -> dict:
+    """The final answer for an offer: the call's SDP or what stopped it.
+
+    A Codex topic takes the call into its own session; a topic whose runtime
+    has ``voice_relay`` (Claude Code) gets it through a relay thread.
+    """
     binding = session_manager.get_window_for_thread(user_id, thread_id)
     # The topic check of inline `status`: the user's OWN agent, in that group.
     if (
@@ -149,28 +163,57 @@ async def _start(user_id: int, chat_id: int, thread_id: int, offer: str) -> dict
     ):
         return _failed("no_agent")
     runtime = get_runtime(session_manager.window_runtime(binding))
-    if session_manager._is_docker_binding(binding) or not runtime.voice_calls:
-        return _failed("no_voice")
+    docker = session_manager._is_docker_binding(binding)
     state = session_manager.window_states.get(binding)
-    binary = runtime.cli_binary()
-    if state is None or not state.cwd or binary is None:
-        return _failed("no_agent")
+    name = session_manager.get_display_name(binding)
     try:
-        sdp = await codex_voice.start_call(
-            binary,
-            state.cwd,
-            offer,
-            thread_id=state.session_id or None,
-            note=_voice_note(binding, state.cwd),
-        )
+        if runtime.voice_calls and not docker:
+            binary = runtime.cli_binary()
+            if state is None or not state.cwd or binary is None:
+                return _failed("no_agent")
+            sdp = await codex_voice.start_call(
+                binary,
+                state.cwd,
+                offer,
+                thread_id=state.session_id or None,
+                note=_voice_note(binding, state.cwd),
+            )
+        elif runtime.voice_relay and bot is not None:
+            binary = get_runtime(CODEX_RUNTIME).cli_binary()
+            if binary is None:
+                return _failed("no_voice")
+            relay_dir = config.config_dir / "voice-relay"
+            relay_dir.mkdir(parents=True, exist_ok=True)
+            folder = (
+                f"the folder {state.cwd}" if state and state.cwd else "its container"
+            )
+
+            async def ask(text: str, progress: codex_voice.Progress) -> str:
+                return await voice_relay.ask(
+                    bot, user_id, thread_id, binding, text, progress=progress
+                )
+
+            sdp = await codex_voice.start_relay_call(
+                binary,
+                offer,
+                cwd=str(relay_dir),
+                instructions=voice_relay.relay_instructions(name),
+                note=voice_relay.voice_note(name, config.host_name, folder),
+                ask=ask,
+                model=config.voice_relay_model,
+            )
+        else:
+            return _failed("no_voice")
     except codex_voice.VoiceError as e:
         return _failed(e.code)
     return {"v": 1, "ok": True, "sdp": sdp}
 
 
-async def _run(offer: _Offer, user_id: int, chat_id: int, sdp: str) -> None:
+async def _run(
+    offer: _Offer, bot: Bot | None, user_id: int, chat_id: int, sdp: str
+) -> None:
     try:
-        answer = await _start(user_id, chat_id, offer.thread_id, sdp)
+        answer = await _start(bot, user_id, chat_id, offer.thread_id, sdp)
     except Exception:  # a protocol change after a Codex update, and the like
         logger.exception("voice: start failed")
         answer = _failed("failed")
@@ -242,6 +285,8 @@ async def answer_voice_piece(
     index: int,
     total: int,
     data: str,
+    *,
+    bot: Bot | None = None,
 ) -> None:
     """Take one piece of an offer; start the call once every piece is in.
 
@@ -282,7 +327,9 @@ async def answer_voice_piece(
                     )
                     _finish(offer, _failed("bad_offer"))
                 else:
-                    offer.task = asyncio.create_task(_run(offer, user_id, chat_id, sdp))
+                    offer.task = asyncio.create_task(
+                        _run(offer, bot, user_id, chat_id, sdp)
+                    )
     await _reply(query, _state(offer))
 
 

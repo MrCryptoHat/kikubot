@@ -1,16 +1,24 @@
-"""Voice calls with a live Codex session: trades a phone's WebRTC offer for the answer.
+"""Voice calls through Codex: trades a phone's WebRTC offer for the answer.
 
 The phone (a custom Telegram client) sends a WebRTC SDP offer; kikubot attaches
-it to the Codex thread a topic runs and hands back Codex's answer SDP. Audio
-then flows phone <-> OpenAI directly, billed to the Codex login's ChatGPT plan,
-and the voice model passes questions to that thread itself. kikubot holds no
-part of the call: it ends when the phone closes its peer connection.
+it to a Codex thread and hands back Codex's answer SDP. Audio then flows
+phone <-> OpenAI directly, billed to the Codex login's ChatGPT plan. The voice
+model passes the user's requests to that thread, and Codex runs them there.
+
+Two ways in:
+
+- ``start_call``: a Codex topic. The call attaches to the topic's own thread,
+  and kikubot holds no part of it: it ends when the phone hangs up.
+- ``start_relay_call``: any other agent (Claude Code). Codex can only hand a
+  call's requests to a Codex thread, so kikubot starts a relay thread whose
+  one tool, ``ask_agent``, comes back to kikubot as a request; the caller's
+  ``ask`` passes it to the agent and returns its answer. kikubot keeps that
+  connection open for the call and closes it, archiving the relay thread,
+  once Codex reports the call closed (or after ``RELAY_CALL_MAX_SEC``).
 
 Speaks Codex's app-server protocol (JSON-RPC over WebSocket) to the local
 daemon through ``codex app-server proxy`` on a socketpair. The daemon's socket
-path moves between versions; the proxy finds it. Sends only read-only lookups,
-``thread/realtime/start`` and, when a start never reached an answer,
-``thread/realtime/stop``.
+path moves between versions; the proxy finds it.
 
 What the voice model knows: Codex hands it the thread's recent turns and a
 map of the machine (its "startup context"). The caller's ``note`` adds whose
@@ -21,8 +29,11 @@ Transport ``webrtc`` is the one Codex runs on a ChatGPT login; ``websocket``
 needs an API key. The realtime methods are EXPERIMENTAL and Codex updates
 itself: when calls break after an update, diff
 ``codex app-server generate-json-schema --experimental`` for ``thread/realtime/*``
-(the log names the Codex build and the realtime events it saw).
-Verified 2026-12-20 on Codex 0.179.0. Contract with the phone: docs/voice-format.md.
+and ``DynamicToolSpec`` (the log names the Codex build and the realtime events
+it saw). Verified 2026-12-20 on Codex 0.179.0. A relay thread can't be
+isolated from Codex's built-in tools (realtime refuses explicit isolation), so
+it runs read-only and is told to use nothing else. Contract with the phone:
+docs/voice-format.md.
 """
 
 from __future__ import annotations
@@ -32,7 +43,9 @@ import json
 import logging
 import os
 import socket
+import time
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import websockets
@@ -46,10 +59,35 @@ MAX_OFFER_BYTES = 64 * 1024
 # error/closed may belong to another call on the same thread (one still
 # closing), so a failure only counts if no answer follows within this.
 _FAILURE_GRACE_SEC = 3.0
+# A relay call Codex never reports closed is ended after this.
+RELAY_CALL_MAX_SEC = 2 * 3600.0
 
-# Realtime notifications carry only a threadId: two starts in flight could
-# swap answers, so one at a time across the whole bot.
+ASK_TOOL = "ask_agent"
+_ASK_TOOL_SPEC = {
+    "type": "function",
+    "name": ASK_TOOL,
+    "description": (
+        "Ask the user's agent. Pass the user's request in their own words; "
+        "returns the agent's answer, or what keeps it from answering."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "description": "the user's request, verbatim"}
+        },
+        "required": ["text"],
+        "additionalProperties": False,
+    },
+}
+
+# Passes an agent's interim text to the voice while its answer is pending.
+Progress = Callable[[str], Awaitable[None]]
+
+# Realtime notifications carry only a threadId: two starts on one thread
+# could swap answers, so one start at a time across the whole bot.
 _start_lock = asyncio.Lock()
+# Strong refs to the relay calls kikubot holds open (asyncio keeps weak ones).
+_relay_calls: set[asyncio.Task[None]] = set()
 
 
 class VoiceError(Exception):
@@ -63,6 +101,166 @@ class VoiceError(Exception):
 
 def is_sdp_offer(text: str) -> bool:
     return text.startswith("v=0")
+
+
+def _text_result(text: str, ok: bool) -> dict[str, Any]:
+    return {"contentItems": [{"type": "inputText", "text": text}], "success": ok}
+
+
+class _AppServer:
+    """One app-server connection: replies, realtime notifications, requests.
+
+    A reader task sorts what arrives: replies wake their ``call``, realtime
+    notifications go to ``realtime``, and requests from Codex (a relay's tool
+    calls) go to ``serve`` each in its own task, since an answer can take
+    minutes. A request ``serve`` doesn't take is refused.
+    """
+
+    def __init__(
+        self,
+        codex_bin: str,
+        serve: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any] | None]]
+        | None = None,
+    ) -> None:
+        self.codex_bin = codex_bin
+        self.serve = serve
+        self.user_agent = "?"
+        self.realtime: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.seen: list[str] = []  # realtime methods, for the log
+        self.closed = asyncio.Event()
+        self._ours, self._theirs = socket.socketpair()
+        self._proc: asyncio.subprocess.Process | None = None
+        self._ws: Any = None
+        self._next_id = 0
+        self._waiting: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._reader: asyncio.Task[None] | None = None
+        self._served: set[asyncio.Task[None]] = set()
+
+    async def open(self) -> None:
+        self._proc = await asyncio.create_subprocess_exec(
+            self.codex_bin,
+            "app-server",
+            "proxy",
+            stdin=self._theirs.fileno(),
+            stdout=self._theirs.fileno(),
+            stderr=asyncio.subprocess.PIPE,
+            cwd="/",
+        )
+        self._theirs.close()
+        self._ws = await websockets.connect(
+            "ws://localhost/",
+            sock=self._ours,
+            max_size=8 * 1024 * 1024,
+            close_timeout=1,
+        )
+        self._reader = asyncio.create_task(self._read())
+        init = await self.call(
+            "initialize",
+            {
+                "clientInfo": {"name": "kikubot-voice", "version": "1"},
+                "capabilities": {"experimentalApi": True},
+            },
+        )
+        self.user_agent = str(init.get("userAgent", "?"))
+        await self._ws.send(json.dumps({"method": "initialized"}))
+
+    async def _read(self) -> None:
+        try:
+            while True:
+                msg = json.loads(await self._ws.recv())
+                if "method" in msg and "id" in msg:
+                    task = asyncio.create_task(self._answer(msg))
+                    self._served.add(task)
+                    task.add_done_callback(self._served.discard)
+                elif "id" in msg:
+                    fut = self._waiting.pop(msg["id"], None)
+                    if fut is not None and not fut.done():
+                        fut.set_result(msg)
+                elif str(msg.get("method", "")).startswith("thread/realtime/"):
+                    self.seen.append(msg["method"])
+                    self.realtime.put_nowait(msg)
+        except (websockets.WebSocketException, OSError, ValueError):
+            pass  # the connection is gone; callers see `closed`
+        finally:
+            self.closed.set()
+            for fut in self._waiting.values():
+                if not fut.done():
+                    fut.set_exception(VoiceError("failed", "codex connection closed"))
+
+    async def _answer(self, req: dict[str, Any]) -> None:
+        result = None
+        if self.serve is not None:
+            try:
+                result = await self.serve(str(req["method"]), req.get("params") or {})
+            except Exception:
+                logger.exception("voice: serving %s failed", req.get("method"))
+        reply: dict[str, Any] = {"id": req["id"]}
+        if result is None:
+            reply["error"] = {"code": -32601, "message": "not supported by this client"}
+        else:
+            reply["result"] = result
+        try:
+            await self._ws.send(json.dumps(reply))
+        except (websockets.WebSocketException, OSError):
+            pass
+
+    async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if self.closed.is_set():
+            raise VoiceError("failed", "codex connection closed")
+        self._next_id += 1
+        my_id = self._next_id
+        fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._waiting[my_id] = fut
+        await self._ws.send(
+            json.dumps({"id": my_id, "method": method, "params": params})
+        )
+        msg = await fut
+        if "error" in msg:
+            err = msg["error"]
+            detail = err.get("message", "") if isinstance(err, dict) else err
+            raise VoiceError("failed", f"{method}: {str(detail)[:300]}")
+        result = msg.get("result")
+        return result if isinstance(result, dict) else {}
+
+    async def close(self, *, log_stderr: bool = False) -> None:
+        for task in list(self._served):
+            task.cancel()
+        if self._reader is not None:
+            self._reader.cancel()
+            try:
+                await self._reader
+            except asyncio.CancelledError:
+                pass
+        if self._ws is not None:
+            await self._ws.close()
+        self._ours.close()
+        if self._theirs.fileno() != -1:
+            self._theirs.close()
+        proc = self._proc
+        if proc is None:
+            return
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 3)
+            except asyncio.TimeoutError:
+                proc.kill()
+        if log_stderr and proc.stderr is not None:
+            tail = (await proc.stderr.read())[-400:].decode(errors="replace")
+            if tail.strip():
+                logger.warning("voice: codex proxy stderr: %s", tail.strip())
+
+
+async def _locked(start: Callable[[], Awaitable[str]]) -> str:
+    if _start_lock.locked():
+        raise VoiceError("busy")
+    async with _start_lock:
+        try:
+            return await asyncio.wait_for(start(), VOICE_TIMEOUT_SEC)
+        except asyncio.TimeoutError:
+            raise VoiceError("timeout") from None
+        except (OSError, websockets.WebSocketException) as e:
+            raise VoiceError("failed", f"codex unreachable: {e}") from None
 
 
 async def start_call(
@@ -81,17 +279,32 @@ async def start_call(
     Raises ``VoiceError`` with ``busy``, ``no_agent``, ``timeout`` or
     ``failed``.
     """
-    if _start_lock.locked():
-        raise VoiceError("busy")
-    async with _start_lock:
-        try:
-            return await asyncio.wait_for(
-                _start(codex_bin, cwd, offer_sdp, thread_id, note), VOICE_TIMEOUT_SEC
-            )
-        except asyncio.TimeoutError:
-            raise VoiceError("timeout") from None
-        except (OSError, websockets.WebSocketException) as e:
-            raise VoiceError("failed", f"codex unreachable: {e}") from None
+    return await _locked(lambda: _direct(codex_bin, cwd, offer_sdp, thread_id, note))
+
+
+async def start_relay_call(
+    codex_bin: str,
+    offer_sdp: str,
+    *,
+    cwd: str,
+    instructions: str,
+    note: str,
+    ask: Callable[[str, Progress], Awaitable[str]],
+    model: str = "",
+) -> str:
+    """Start a call on a fresh relay thread; return the answer SDP.
+
+    Every request the voice hands over reaches ``ask`` (the user's words) and
+    its return goes back to the voice. What ``ask`` passes to its ``Progress``
+    meanwhile reaches the voice as context: it can tell the user what the
+    agent is doing, though it doesn't speak up by itself. The connection stays open in the
+    background until the call closes. ``cwd`` is the relay's own (empty)
+    folder, ``instructions`` its developer instructions. Raises
+    ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
+    """
+    return await _locked(
+        lambda: _relay(codex_bin, offer_sdp, cwd, instructions, note, ask, model)
+    )
 
 
 def _pick_thread(
@@ -130,158 +343,230 @@ def _pick_thread(
     return same[0]
 
 
-async def _start(
+async def _attach(
+    srv: _AppServer, target: str, offer_sdp: str, note: str | None
+) -> str:
+    """``thread/realtime/start`` on ``target``; the answer SDP Codex sends back.
+
+    A start that never reached an answer is stopped, so no half-started call
+    stays on the thread.
+    """
+    start: dict[str, Any] = {
+        "threadId": target,
+        "outputModality": "audio",
+        "version": "v3",  # initialItems need v3
+        "voiceSessionId": str(uuid.uuid4()).upper(),
+        "transport": {"type": "webrtc", "sdp": offer_sdp},
+    }
+    if note:
+        start["initialItems"] = [{"role": "developer", "text": note}]
+    started = False
+    try:
+        await srv.call("thread/realtime/start", start)
+        started = True
+        failure = ""
+        fail_at: float | None = None
+        loop = asyncio.get_running_loop()
+        while True:
+            if srv.closed.is_set():
+                raise VoiceError("failed", "codex connection closed")
+            if fail_at is not None and loop.time() >= fail_at:
+                raise VoiceError("failed", failure[:300])
+            wait = (
+                1.0 if fail_at is None else max(min(fail_at - loop.time(), 1.0), 0.01)
+            )
+            try:
+                msg = await asyncio.wait_for(srv.realtime.get(), wait)
+            except asyncio.TimeoutError:
+                continue
+            params = msg.get("params") or {}
+            if params.get("threadId") != target:
+                continue
+            method = msg.get("method")
+            if method == "thread/realtime/sdp" and params.get("sdp"):
+                logger.info("voice: call attached to Codex thread %s", target)
+                return str(params["sdp"])
+            if fail_at is None and method in (
+                "thread/realtime/error",
+                "thread/realtime/closed",
+            ):
+                failure = str(params.get("message") or params.get("reason") or method)
+                fail_at = loop.time() + _FAILURE_GRACE_SEC
+    except BaseException:
+        if started and not srv.closed.is_set():
+            try:
+                await asyncio.wait_for(
+                    srv.call("thread/realtime/stop", {"threadId": target}), 2
+                )
+            except Exception:
+                pass
+        raise
+
+
+async def _direct(
     codex_bin: str, cwd: str, offer_sdp: str, thread_id: str | None, note: str | None
 ) -> str:
-    ours, theirs = socket.socketpair()
-    proc: asyncio.subprocess.Process | None = None
-    ws: Any = None
-    target: str | None = None
-    started = answered = False
-    user_agent = "?"
-    realtime: list[dict[str, Any]] = []  # kept even when they come before a reply
-    seen: list[str] = []  # realtime methods, for the log when no answer comes
+    srv = _AppServer(codex_bin)
+    answered = False
     try:
-        proc = await asyncio.create_subprocess_exec(
-            codex_bin,
-            "app-server",
-            "proxy",
-            stdin=theirs.fileno(),
-            stdout=theirs.fileno(),
-            stderr=asyncio.subprocess.PIPE,
-            cwd="/",
-        )
-        theirs.close()
-        ws = await websockets.connect(
-            "ws://localhost/", sock=ours, max_size=8 * 1024 * 1024, close_timeout=1
-        )
-        next_id = 0
-
-        def keep(msg: dict[str, Any]) -> None:
-            method = str(msg.get("method", ""))
-            if method.startswith("thread/realtime/"):
-                realtime.append(msg)
-                seen.append(method)
-
-        async def call(method: str, params: dict[str, Any]) -> dict[str, Any]:
-            nonlocal next_id
-            next_id += 1
-            my_id = next_id
-            await ws.send(json.dumps({"id": my_id, "method": method, "params": params}))
-            while True:
-                msg = json.loads(await ws.recv())
-                if msg.get("id") == my_id and "method" not in msg:
-                    if "error" in msg:
-                        err = msg["error"]
-                        detail = (
-                            err.get("message", "") if isinstance(err, dict) else err
-                        )
-                        raise VoiceError("failed", f"{method}: {str(detail)[:300]}")
-                    result = msg.get("result")
-                    return result if isinstance(result, dict) else {}
-                keep(msg)
-
-        init = await call(
-            "initialize",
-            {
-                "clientInfo": {"name": "kikubot-voice", "version": "1"},
-                "capabilities": {"experimentalApi": True},
-            },
-        )
-        user_agent = str(init.get("userAgent", "?"))
-        await ws.send(json.dumps({"method": "initialized"}))
-
+        await srv.open()
         # Loaded threads = running sessions. thread/list would miss a fresh
         # session that has no turns yet.
         threads = []
-        for tid in (await call("thread/loaded/list", {})).get("data") or []:
-            read = await call("thread/read", {"threadId": tid, "includeTurns": False})
+        for tid in (await srv.call("thread/loaded/list", {})).get("data") or []:
+            read = await srv.call(
+                "thread/read", {"threadId": tid, "includeTurns": False}
+            )
             if isinstance(read.get("thread"), dict):
                 threads.append(read["thread"])
         thread = _pick_thread(threads, cwd, thread_id)
         if thread is None:
             raise VoiceError("no_agent", f"no live Codex thread in {cwd}")
-        target = str(thread["id"])
-
-        start: dict[str, Any] = {
-            "threadId": target,
-            "outputModality": "audio",
-            "version": "v3",  # initialItems need v3
-            "voiceSessionId": str(uuid.uuid4()).upper(),
-            "transport": {"type": "webrtc", "sdp": offer_sdp},
-        }
-        if note:
-            start["initialItems"] = [{"role": "developer", "text": note}]
-        await call("thread/realtime/start", start)
-        started = True
-        failure: str | None = None
-        fail_at: float | None = None
-        loop = asyncio.get_running_loop()
-        while True:
-            while realtime:
-                msg = realtime.pop(0)
-                params = msg.get("params") or {}
-                if params.get("threadId") != target:
-                    continue
-                method = msg.get("method")
-                if method == "thread/realtime/sdp" and params.get("sdp"):
-                    answered = True
-                    logger.info("voice: call attached to Codex thread %s", target)
-                    return str(params["sdp"])
-                if failure is None and method in (
-                    "thread/realtime/error",
-                    "thread/realtime/closed",
-                ):
-                    failure = str(
-                        params.get("message") or params.get("reason") or method
-                    )
-                    fail_at = loop.time() + _FAILURE_GRACE_SEC
-            wait = None if fail_at is None else max(fail_at - loop.time(), 0)
-            if wait == 0:
-                raise VoiceError("failed", str(failure)[:300])
-            try:
-                raw = await asyncio.wait_for(ws.recv(), wait)
-            except asyncio.TimeoutError:
-                continue
-            keep(json.loads(raw))
+        sdp = await _attach(srv, str(thread["id"]), offer_sdp, note)
+        answered = True
+        return sdp
     except asyncio.CancelledError:  # the overall timeout
         logger.error(
-            "voice: no answer SDP from %s; realtime events seen: %s", user_agent, seen
+            "voice: no answer SDP from %s; realtime events seen: %s",
+            srv.user_agent,
+            srv.seen,
         )
         raise
     except VoiceError as e:
-        logger.warning("voice: %s (%s; realtime seen: %s)", e, user_agent, seen)
+        logger.warning("voice: %s (%s; realtime seen: %s)", e, srv.user_agent, srv.seen)
         raise
     finally:
-        if started and not answered and ws is not None:
-            try:  # don't leave a half-started call on the agent's thread
+        await srv.close(log_stderr=not answered)
+
+
+async def _relay(
+    codex_bin: str,
+    offer_sdp: str,
+    cwd: str,
+    instructions: str,
+    note: str,
+    ask: Callable[[str, Progress], Awaitable[str]],
+    model: str,
+) -> str:
+    relay_id = ""
+
+    async def progress(text: str) -> None:
+        try:
+            await srv.call(
+                "thread/realtime/appendText",
+                {
+                    "threadId": relay_id,
+                    "role": "developer",
+                    "text": f"[BACKEND] The agent, still working: {text}",
+                },
+            )
+        except VoiceError as e:
+            logger.info("voice: interim text not passed on: %s", e)
+
+    async def serve(method: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        if (
+            method != "item/tool/call"
+            or not relay_id
+            or params.get("threadId") != relay_id
+        ):
+            return None
+        if params.get("tool") != ASK_TOOL:
+            return _text_result(f"No such tool; use {ASK_TOOL}.", False)
+        args = params.get("arguments")
+        text = str(args.get("text") or "").strip() if isinstance(args, dict) else ""
+        if not text:
+            return _text_result("Nothing was asked.", False)
+        return _text_result(await ask(text, progress), True)
+
+    srv = _AppServer(codex_bin, serve)
+    handed_over = False
+    try:
+        await srv.open()
+        params: dict[str, Any] = {
+            "cwd": cwd,
+            "sandbox": "read-only",
+            "approvalPolicy": "never",
+            "developerInstructions": instructions,
+            "dynamicTools": [_ASK_TOOL_SPEC],
+            # A relay only passes words on: no deep thinking, a quick reply.
+            "config": {"model_reasoning_effort": "low"},
+        }
+        if model:
+            params["model"] = model
+        started = await srv.call("thread/start", params)
+        relay_id = str((started.get("thread") or {}).get("id") or "")
+        if not relay_id:
+            raise VoiceError("failed", "thread/start returned no thread id")
+        sdp = await _attach(srv, relay_id, offer_sdp, note)
+        task = asyncio.create_task(_hold(srv, relay_id))
+        _relay_calls.add(task)
+        task.add_done_callback(_relay_calls.discard)
+        handed_over = True
+        return sdp
+    except asyncio.CancelledError:
+        logger.error(
+            "voice: no answer SDP for a relay call from %s; realtime seen: %s",
+            srv.user_agent,
+            srv.seen,
+        )
+        raise
+    except VoiceError as e:
+        logger.warning(
+            "voice: relay %s (%s; realtime seen: %s)", e, srv.user_agent, srv.seen
+        )
+        raise
+    finally:
+        if not handed_over:
+            if relay_id:
+                await _archive(srv, relay_id)
+            await srv.close(log_stderr=True)
+
+
+async def _archive(srv: _AppServer, relay_id: str) -> None:
+    """Archive a finished relay thread so the daemon doesn't keep it loaded."""
+    try:
+        await asyncio.wait_for(srv.call("thread/archive", {"threadId": relay_id}), 5)
+    except Exception as e:
+        logger.info("voice: relay thread %s not archived: %s", relay_id, e)
+
+
+async def _hold(srv: _AppServer, relay_id: str) -> None:
+    """Keep a relay call's connection until Codex reports the call closed."""
+    t0 = time.monotonic()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RELAY_CALL_MAX_SEC
+    reason = "reached the time cap"
+    try:
+        while loop.time() < deadline:
+            if srv.closed.is_set():
+                reason = "lost its codex connection"
+                break
+            try:
+                msg = await asyncio.wait_for(
+                    srv.realtime.get(), min(5.0, max(deadline - loop.time(), 0.01))
+                )
+            except asyncio.TimeoutError:
+                continue
+            params = msg.get("params") or {}
+            if (
+                params.get("threadId") == relay_id
+                and msg.get("method") == "thread/realtime/closed"
+            ):
+                reason = "ended"
+                break
+        else:
+            try:
                 await asyncio.wait_for(
-                    ws.send(
-                        json.dumps(
-                            {
-                                "id": 9999,
-                                "method": "thread/realtime/stop",
-                                "params": {"threadId": target},
-                            }
-                        )
-                    ),
-                    2,
+                    srv.call("thread/realtime/stop", {"threadId": relay_id}), 5
                 )
             except Exception:
                 pass
-        if ws is not None:
-            await ws.close()
-        ours.close()
-        if theirs.fileno() != -1:
-            theirs.close()
-        if proc is not None:
-            if proc.returncode is None:
-                proc.terminate()
-                try:
-                    await asyncio.wait_for(proc.wait(), 3)
-                except asyncio.TimeoutError:
-                    proc.kill()
-            if not answered and proc.stderr is not None:
-                tail = (await proc.stderr.read())[-400:].decode(errors="replace")
-                if tail.strip():
-                    logger.warning("voice: codex proxy stderr: %s", tail.strip())
+    finally:
+        await _archive(srv, relay_id)
+        await srv.close()
+        logger.info(
+            "voice: relay call on %s %s after %.0f s",
+            relay_id,
+            reason,
+            time.monotonic() - t0,
+        )

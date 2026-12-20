@@ -145,7 +145,7 @@ from .handlers.message_sender import (
 from .handlers.diff_view import capture_and_send as capture_and_send_diffs
 from .runtimes import get_runtime
 from .handlers.provisioning import wait_for_topic
-from .handlers import quiet_turn
+from .handlers import quiet_turn, voice_relay
 from .handlers import send_markers
 from .handlers.reaction_confirm import handle_message_reaction
 from .handlers.task_pin import (
@@ -1000,6 +1000,11 @@ async def handle_new_message(msg: NewMessage, bot: Bot) -> None:
                 content_type="context_alert",
                 thread_id=thread_id,
             )
+            continue
+
+        # A voice call waiting on this agent sees every event; the call's own
+        # prompt stays out of the chat (the request was posted already).
+        if voice_relay.observe(wid, msg):
             continue
 
         # A turn the chat's user didn't start shows them only its outcome:

@@ -593,6 +593,10 @@ class AgentRuntime(abc.ABC):
     #: The CLI can take a phone's voice call into a live session
     #: (``codex_voice``: its app-server attaches a WebRTC call to a thread).
     voice_calls: bool = False
+    #: A call from the topic can reach the agent through a Codex relay
+    #: (handlers/voice_relay.py): the bot types each request into the pane
+    #: and needs the runtime's busy check to tell when the answer is done.
+    voice_relay: bool = False
 
     def image_marker(self, path: str) -> str:
         """Text-marker form for a text-marker runtime (native_image_input=False)."""
@@ -820,6 +824,7 @@ class ClaudeRuntime(AgentRuntime):
         r"^[●⏺]\s+(Update|Write|Create|Edit|MultiEdit|NotebookEdit)\("
     )
     diff_boundary_re = re.compile(r"^[●⏺]")
+    voice_relay = True
     # Claude Code offers the full panel — this is the historical baseline.
     panel_actions = frozenset(
         {

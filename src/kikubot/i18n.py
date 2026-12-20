@@ -212,6 +212,8 @@ STRINGS: dict[str, str] = {
     "poll.pick": "Your answer:",
     "poll.stale": "That poll is past: the conversation moved on. Write to the agent instead.",
     "poll.not_sent": "Couldn't pass that to the agent right now. Write it as a message.",
+    # -- Voice calls: what the call asked the agent, shown in its topic ------
+    "voicecall.asked": "🎙 {text}",
 }
 
 

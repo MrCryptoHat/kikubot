@@ -59,12 +59,16 @@ class SessionInfo:
 
 
 def _opens_quiet_turn(text: str) -> bool:
-    """A user prompt opening a quiet turn must reach the bot even with
-    ``show_user_messages`` off — it's how the bot learns the turn is quiet
-    (handlers/quiet_turn.py; the prompt itself is never shown)."""
-    from .handlers.quiet_turn import QUIET_TURN_MARKER
+    """A user prompt the bot must see even with ``show_user_messages`` off.
 
-    return text.lstrip().startswith(QUIET_TURN_MARKER)
+    A quiet turn's opening prompt is how the bot learns the turn is quiet
+    (handlers/quiet_turn.py); a voice call's prompt is how it learns the turn
+    answering the call began (handlers/voice_relay.py). Neither is shown.
+    """
+    from .handlers.quiet_turn import QUIET_TURN_MARKER
+    from .handlers.voice_relay import is_voice_prompt
+
+    return text.lstrip().startswith(QUIET_TURN_MARKER) or is_voice_prompt(text)
 
 
 @dataclass

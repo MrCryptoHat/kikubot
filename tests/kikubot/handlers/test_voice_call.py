@@ -25,9 +25,9 @@ OID = "k3j9x0abcd"
 
 class _FakeSM:
     def __init__(self) -> None:
-        self.bindings = {OWNER: {42: "@5", 43: "@6"}}
-        self.chats = {42: CHAT, 43: CHAT}
-        self.runtimes = {"@5": "codex", "@6": "claude"}
+        self.bindings = {OWNER: {42: "@5", 43: "@6", 45: "@7"}}
+        self.chats = {42: CHAT, 43: CHAT, 45: CHAT}
+        self.runtimes = {"@5": "codex", "@6": "claude", "@7": "grok"}
         self.window_states = {
             "@5": SimpleNamespace(cwd="/w/agent", session_id=THREAD_ID),
             "@6": SimpleNamespace(cwd="/w/other", session_id="x"),
@@ -86,9 +86,13 @@ def _first(answer: list[tuple[str, str]]) -> dict:
     return json.loads(answer[0][1])
 
 
-async def _piece(i: int, n: int, data: str, *, uid=OWNER, thread=42, oid=OID) -> dict:
+async def _piece(
+    i: int, n: int, data: str, *, uid=OWNER, thread=42, oid=OID, bot=None
+) -> dict:
     query = SimpleNamespace(answer=AsyncMock())
-    await voice_call.answer_voice_piece(query, uid, CHAT, thread, oid, i, n, data)
+    await voice_call.answer_voice_piece(
+        query, uid, CHAT, thread, oid, i, n, data, bot=bot
+    )
     return _first(_results(query))
 
 
@@ -205,11 +209,50 @@ async def test_an_inflate_bomb_is_bad_offer(env) -> None:
     assert env.calls == []
 
 
-async def test_claude_topic_has_no_voice(env) -> None:
-    await _send(_pack(), thread=43)
+async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(voice_call.config, "config_dir", tmp_path)
+    monkeypatch.setattr(voice_call.config, "voice_relay_model", "small")
+    relayed: list[dict] = []
+
+    async def fake_relay(binary, offer, **kw):
+        relayed.append({"binary": binary, "offer": offer, **kw})
+        return ANSWER
+
+    monkeypatch.setattr(codex_voice, "start_relay_call", fake_relay)
+    ask = AsyncMock(return_value="all green")
+    monkeypatch.setattr(voice_call.voice_relay, "ask", ask)
+    bot = object()
+    await _send(_pack(), thread=43, bot=bot)
+    await _settle()
+    assert env.calls == []  # not the Codex path
+    assert _first(await _ask(thread=43)) == {"v": 1, "ok": True, "sdp": ANSWER}
+    [r] = relayed
+    assert (r["binary"], r["offer"], r["model"]) == ("/bin/codex", OFFER, "small")
+    assert (
+        r["cwd"] == str(tmp_path / "voice-relay")
+        and (tmp_path / "voice-relay").is_dir()
+    )
+    assert (
+        "«@6»" in r["instructions"] and "«box»" in r["note"] and "/w/other" in r["note"]
+    )
+    # The relay's requests reach this topic's own agent.
+    progress = AsyncMock()
+    assert await r["ask"]("status?", progress) == "all green"
+    ask.assert_awaited_once_with(bot, OWNER, 43, "@6", "status?", progress=progress)
+
+
+async def test_a_relay_needs_codex_installed(env, monkeypatch) -> None:
+    monkeypatch.setattr(get_runtime("codex"), "cli_binary", lambda: None)
+    await _send(_pack(), thread=43, bot=object())
+    await _settle()
+    assert _first(await _ask(thread=43)) == {"v": 1, "ok": False, "error": "no_voice"}
+
+
+async def test_a_runtime_without_voice(env) -> None:
+    await _send(_pack(), thread=45, bot=object())
     await _settle()
     assert env.calls == []
-    assert _first(await _ask(thread=43)) == {"v": 1, "ok": False, "error": "no_voice"}
+    assert _first(await _ask(thread=45)) == {"v": 1, "ok": False, "error": "no_voice"}
 
 
 async def test_topic_without_agent(env) -> None:

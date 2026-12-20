@@ -5,6 +5,7 @@ import json
 from typing import Any
 
 import pytest
+from unittest.mock import AsyncMock
 
 from kikubot import codex_voice
 from kikubot.codex_voice import VoiceError, _pick_thread, start_call
@@ -59,6 +60,7 @@ class _FakeDaemon:
             threads if threads is not None else [{"id": THREAD, "cwd": "/w/a"}]
         )
         self.sent: list[dict[str, Any]] = []
+        self.start_id = "relay-thread"
         self.inbox: asyncio.Queue[str] = asyncio.Queue()
         self.closed = False
 
@@ -66,13 +68,15 @@ class _FakeDaemon:
         msg = json.loads(raw)
         self.sent.append(msg)
         method, mid = msg.get("method"), msg.get("id")
-        if mid is None:
-            return  # a notification (initialized)
+        if mid is None or method is None:
+            return  # a notification (initialized) or our reply to a request
         result: dict[str, Any] = {}
         if method == "initialize":
             result = {"userAgent": "codex-test/0"}
         elif method == "thread/loaded/list":
             result = {"data": [t["id"] for t in self.threads]}
+        elif method == "thread/start":
+            result = {"thread": {"id": self.start_id}}
         elif method == "thread/read":
             tid = msg["params"]["threadId"]
             result = {"thread": next(t for t in self.threads if t["id"] == tid)}
@@ -209,3 +213,137 @@ async def test_one_start_at_a_time(daemon, monkeypatch: pytest.MonkeyPatch) -> N
     assert e.value.code == "busy"
     with pytest.raises(VoiceError):
         await first
+
+
+RELAY = "0190a3c1-2222-7333-8444-555566667777"
+
+
+async def _until(cond, what: str) -> None:
+    for _ in range(200):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"never happened: {what}")
+
+
+def _reply(d: _FakeDaemon, req_id: int) -> dict[str, Any] | None:
+    return next(
+        (m for m in d.sent if m.get("id") == req_id and "method" not in m), None
+    )
+
+
+@pytest.fixture
+def relay(daemon, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(codex_voice, "_relay_calls", set())
+    sdp = {
+        "method": "thread/realtime/sdp",
+        "params": {"threadId": RELAY, "sdp": ANSWER},
+    }
+    d = daemon([sdp])
+    d.start_id = RELAY
+    return d
+
+
+async def _start_relay(ask) -> str:
+    return await codex_voice.start_relay_call(
+        "codex",
+        OFFER,
+        cwd="/w/relay",
+        instructions="pass words on",
+        note="voice of X",
+        ask=ask,
+        model="small",
+    )
+
+
+async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> None:
+    d = relay
+    asked: list[str] = []
+
+    async def ask(text, progress):
+        asked.append(text)
+        await progress("reading the plan")
+        return "two items left"
+
+    assert await _start_relay(ask) == ANSWER
+    start = next(m for m in d.sent if m.get("method") == "thread/start")["params"]
+    assert start["dynamicTools"][0]["name"] == "ask_agent"
+    assert (start["sandbox"], start["approvalPolicy"]) == ("read-only", "never")
+    assert (start["cwd"], start["model"]) == ("/w/relay", "small")
+    assert start["developerInstructions"] == "pass words on"
+    rt = next(m for m in d.sent if m.get("method") == "thread/realtime/start")["params"]
+    assert rt["threadId"] == RELAY
+    assert rt["initialItems"] == [{"role": "developer", "text": "voice of X"}]
+    assert len(codex_voice._relay_calls) == 1 and not d.closed  # held for the call
+
+    call = {"threadId": RELAY, "turnId": "t", "callId": "c", "tool": "ask_agent"}
+    await d.inbox.put(
+        json.dumps(
+            {
+                "id": 501,
+                "method": "item/tool/call",
+                "params": {**call, "arguments": {"text": "status?"}},
+            }
+        )
+    )
+    await _until(lambda: _reply(d, 501), "the tool call's reply")
+    assert _reply(d, 501)["result"] == {
+        "contentItems": [{"type": "inputText", "text": "two items left"}],
+        "success": True,
+    }
+    assert asked == ["status?"]
+    interim = next(m for m in d.sent if m.get("method") == "thread/realtime/appendText")
+    assert interim["params"]["threadId"] == RELAY
+    assert interim["params"]["role"] == "developer"
+    assert "reading the plan" in interim["params"]["text"]
+
+    closed = {"method": "thread/realtime/closed", "params": {"threadId": RELAY}}
+    await d.inbox.put(json.dumps(closed))
+    await _until(lambda: not codex_voice._relay_calls, "the relay call to end")
+    assert "thread/archive" in d.methods() and d.closed
+
+
+async def test_a_relay_refuses_other_threads_and_tools(relay) -> None:
+    d = relay
+    ask = AsyncMock(return_value="x")
+    await _start_relay(ask)
+    base = {"turnId": "t", "callId": "c", "arguments": {"text": "hi"}}
+    other = {**base, "threadId": "someone-else", "tool": "ask_agent"}
+    shell = {**base, "threadId": RELAY, "tool": "run_shell"}
+    await d.inbox.put(
+        json.dumps({"id": 601, "method": "item/tool/call", "params": other})
+    )
+    await d.inbox.put(
+        json.dumps({"id": 602, "method": "item/tool/call", "params": shell})
+    )
+    await d.inbox.put(
+        json.dumps(
+            {"id": 603, "method": "item/fileChange/requestApproval", "params": {}}
+        )
+    )
+    await _until(lambda: all(_reply(d, i) for i in (601, 602, 603)), "three replies")
+    assert "error" in _reply(d, 601) and "error" in _reply(d, 603)
+    assert _reply(d, 602)["result"]["success"] is False
+    ask.assert_not_awaited()
+    await d.inbox.put(
+        json.dumps({"method": "thread/realtime/closed", "params": {"threadId": RELAY}})
+    )
+    await _until(lambda: not codex_voice._relay_calls, "the relay call to end")
+
+
+async def test_a_relay_start_without_an_answer_archives_its_thread(
+    daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_voice, "_relay_calls", set())
+    err = {
+        "method": "thread/realtime/error",
+        "params": {"threadId": RELAY, "message": "no"},
+    }
+    d = daemon([err])
+    d.start_id = RELAY
+    monkeypatch.setattr(codex_voice, "_FAILURE_GRACE_SEC", 0.05)
+    with pytest.raises(VoiceError) as e:
+        await _start_relay(AsyncMock())
+    assert e.value.code == "failed"
+    assert "thread/archive" in d.methods() and d.closed
+    assert not codex_voice._relay_calls

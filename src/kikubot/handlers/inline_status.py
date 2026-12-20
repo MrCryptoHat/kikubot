@@ -442,7 +442,7 @@ async def inline_status_handler(
         return
     voice_piece = parse_voice_piece(query.query)
     if voice_piece is not None:
-        await answer_voice_piece(query, user.id, *voice_piece)
+        await answer_voice_piece(query, user.id, *voice_piece, bot=context.bot)
         return
     voice_target = parse_voice_target(query.query)
     if voice_target is not None:
