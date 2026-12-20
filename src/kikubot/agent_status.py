@@ -31,7 +31,14 @@ from pathlib import Path
 from .ask_state import Ask, WidgetView, ask_pointer, current_ask
 from .config import config
 from .i18n import tr
-from .runtimes import AgentUsage, UsageLimit, get_runtime, limit_id
+from .runtimes import (
+    CODEX_RUNTIME,
+    AgentRuntime,
+    AgentUsage,
+    UsageLimit,
+    get_runtime,
+    limit_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +203,8 @@ class AgentStatus:
     # Else a poll the agent wrote as text, still open: its pointer, set by
     # the caller that knows the topic (handlers/poll_buttons.poll_pointer).
     text_ask: dict | None = None
+    # How a voice call from the topic would go (voice_route), "" if it can't.
+    voice: str = ""
 
     def sections(self) -> list[dict]:
         """The server-driven sheet: ordered sections a client renders by type."""
@@ -316,6 +325,8 @@ class AgentStatus:
             out["model_running"] = self.model_running
         if self.branch:
             out["branch"] = self.branch
+        if self.voice:
+            out["voice"] = True
         ctx = {
             k: v
             for k, v in (
@@ -959,6 +970,18 @@ def spends_host_account(binding: str) -> bool:
     return bool(target and target.agent.host_account)
 
 
+def voice_route(rt: AgentRuntime, binding: str) -> str:
+    """How a voice call from this agent's topic goes: ``"direct"`` (its Codex
+    session on the host takes it), ``"relay"`` (through a Codex relay,
+    handlers/voice_relay.py) or ``""`` (no call). The one rule for both the
+    status a client draws its call button from and the call itself."""
+    if rt.voice_calls and binding.startswith("@"):
+        return "direct" if rt.cli_binary() else ""
+    if rt.voice_relay and get_runtime(CODEX_RUNTIME).cli_binary():
+        return "relay"
+    return ""
+
+
 def build_status(
     binding: str, reserved_commands: Iterable[str] = (), now: float | None = None
 ) -> AgentStatus:
@@ -979,6 +1002,7 @@ def build_status(
         runtime=runtime,
         ts=int(now),
         state=state,
+        voice=voice_route(rt, binding),
     )
     snap_model = (snap or {}).get("model") or {}
     st.model = snap_model.get("display_name") or snap_model.get("id")

@@ -78,6 +78,7 @@ Rules:
 | `ts` | unix seconds the answer was built |
 | `state` | `working`, `idle`, `waiting` (a question or permission prompt waits for the user), `gone` (no agent running) |
 | `model` | the model selected for the session |
+| `voice` | `true` when a voice call from this topic would go through; draw the call button by it, not by `runtime` ([voice-format.md](voice-format.md)) |
 | `model_running` | present only when the model that answered last differs from `model` (e.g. after an automatic switch) |
 | `context` | `pct` of the window used, `used` tokens, `window` size |
 | `limits[]` | `id` (`5h`, `7d`, `7d_<model>`, or the CLI's own name), `label`, `pct_used`, `resets_at` (unix), `window_minutes` |

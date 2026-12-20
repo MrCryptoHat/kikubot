@@ -22,7 +22,8 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   topic takes it through a hidden Codex relay: each request reaches the agent
   as a message, shows in the topic (🎙), and its answer goes back to the
   voice. The bot tells the voice whose agent it speaks for and returns the
-  call's answer the same way. Audio then goes between the phone and OpenAI on
+  call's answer the same way. A topic's status JSON says `voice: true` where
+  a call goes through. Audio then goes between the phone and OpenAI on
   the ChatGPT plan Codex is signed in with —
   [docs/voice-format.md](docs/voice-format.md).
 - **Which agents run, per group, in one query:** the inline query

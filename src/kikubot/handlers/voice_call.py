@@ -34,6 +34,7 @@ from telegram import (
 )
 
 from .. import codex_voice
+from ..agent_status import voice_route
 from ..config import config
 from ..pane_screen import json_chunks, json_part
 from ..runtimes import CODEX_RUNTIME, get_runtime
@@ -163,11 +164,11 @@ async def _start(
     ):
         return _failed("no_agent")
     runtime = get_runtime(session_manager.window_runtime(binding))
-    docker = session_manager._is_docker_binding(binding)
+    route = voice_route(runtime, binding)
     state = session_manager.window_states.get(binding)
     name = session_manager.get_display_name(binding)
     try:
-        if runtime.voice_calls and not docker:
+        if route == "direct":
             binary = runtime.cli_binary()
             if state is None or not state.cwd or binary is None:
                 return _failed("no_agent")
@@ -178,7 +179,7 @@ async def _start(
                 thread_id=state.session_id or None,
                 note=_voice_note(binding, state.cwd),
             )
-        elif runtime.voice_relay and bot is not None:
+        elif route == "relay" and bot is not None:
             binary = get_runtime(CODEX_RUNTIME).cli_binary()
             if binary is None:
                 return _failed("no_voice")

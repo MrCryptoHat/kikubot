@@ -22,6 +22,10 @@ for a Claude Code topic.
   `KIKUBOT_VOICE_RELAY_MODEL` picks a small fast Codex model for it.
 - Other runtimes answer `no_voice`.
 
+Draw the call button by the topic's status: `voice: true` in
+[`status.v1.json`](agent-status-format.md#typed-core) means a call from it
+goes through, the same rule the bot applies to the call itself.
+
 Everything goes through inline queries to the bot, so no public address is
 needed: a bot at home behind a router serves calls too. Nothing is posted in
 the topic. Requires inline mode

@@ -13,7 +13,7 @@ import pytest
 from kikubot import agent_status
 from kikubot import session as session_mod
 from kikubot.config import config
-from kikubot.runtimes import AgentUsage, UsageLimit
+from kikubot.runtimes import AgentUsage, UsageLimit, get_runtime
 
 NOW = 1_900_000_000.0
 _SNAP = {
@@ -385,6 +385,28 @@ def test_branch_of_a_worktree(tmp_path):
     wt.mkdir()
     (wt / ".git").write_text(f"gitdir: {main_git}\n")
     assert agent_status.git_branch(str(wt)) == "wt-branch"
+
+
+@pytest.mark.parametrize(
+    "runtime,binding,codex,voice",
+    [
+        ("claude", "@5", "/bin/codex", True),  # through a relay
+        ("claude", "@5", None, False),  # no Codex to relay through
+        ("codex", "@5", "/bin/codex", True),  # its own session
+        ("codex", "docker:box", "/bin/codex", False),  # not the host's daemon
+        ("grok", "@5", "/bin/codex", False),
+    ],
+)
+def test_voice_flag_says_whether_a_call_goes_through(
+    env, monkeypatch, runtime, binding, codex, voice
+):
+    monkeypatch.setattr(get_runtime("codex"), "cli_binary", lambda: codex)
+    rt = get_runtime(runtime)
+    assert (agent_status.voice_route(rt, binding) != "") is voice
+    env.sm.runtime = runtime
+    data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
+    if binding == "@5":
+        assert data.get("voice", False) is voice
 
 
 def test_model_without_aliases_opens_the_cli_picker(env):
