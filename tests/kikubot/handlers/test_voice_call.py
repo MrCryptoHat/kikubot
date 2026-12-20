@@ -450,3 +450,36 @@ def test_a_fifo_for_a_voice_file_doesnt_hang_the_bot(env, tmp_path) -> None:
     (tmp_path / "elsewhere.md").write_text("secret")
     os.symlink(tmp_path / "elsewhere.md", tmp_path / ".kikubot" / "voice.md")
     assert voice_call._folder_voice("@5", str(tmp_path)) == ""  # not through a link
+
+
+async def _one_sweep(monkeypatch, tmp_path, sweep) -> None:
+    """Run the janitor until it has slept once after its first look."""
+    monkeypatch.setattr(voice_call.config, "config_dir", tmp_path)
+    monkeypatch.setattr(voice_call, "RELAY_SWEEP_FIRST_SEC", 0)
+    monkeypatch.setattr(voice_call, "RELAY_SWEEP_SEC", 3600)
+    monkeypatch.setattr(codex_voice, "sweep_relays", sweep)
+    task = asyncio.create_task(voice_call.relay_janitor())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not task.done()  # a failed sweep doesn't end the loop
+    task.cancel()
+
+
+async def test_the_janitor_sweeps_the_relay_folder(env, monkeypatch, tmp_path) -> None:
+    (tmp_path / "voice-relay").mkdir()
+    sweep = AsyncMock(return_value=2)
+    await _one_sweep(monkeypatch, tmp_path, sweep)
+    sweep.assert_awaited_once_with("/bin/codex", str(tmp_path / "voice-relay"))
+
+
+async def test_no_relay_ever_ran_no_codex_started(env, monkeypatch, tmp_path) -> None:
+    sweep = AsyncMock(return_value=0)
+    await _one_sweep(monkeypatch, tmp_path, sweep)
+    sweep.assert_not_awaited()
+
+
+async def test_a_failed_sweep_is_tried_again_later(env, monkeypatch, tmp_path) -> None:
+    (tmp_path / "voice-relay").mkdir()
+    sweep = AsyncMock(side_effect=codex_voice.VoiceError("failed", "gone"))
+    await _one_sweep(monkeypatch, tmp_path, sweep)
+    sweep.assert_awaited_once()

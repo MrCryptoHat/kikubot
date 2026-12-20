@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from typing import Any
 
 import pytest
@@ -63,6 +64,9 @@ class _FakeDaemon:
         self.start_id = "relay-thread"
         self.inbox: asyncio.Queue[str] = asyncio.Queue()
         self.closed = False
+        # thread/list pages by the `archived` filter; thread/delete drops ids
+        self.listing: dict[bool, list[list[dict[str, Any]]]] = {}
+        self.deleted: list[str] = []
 
     async def send(self, raw: str) -> None:
         msg = json.loads(raw)
@@ -80,6 +84,13 @@ class _FakeDaemon:
         elif method == "thread/read":
             tid = msg["params"]["threadId"]
             result = {"thread": next(t for t in self.threads if t["id"] == tid)}
+        elif method == "thread/list":
+            pages = self.listing.get(bool(msg["params"].get("archived")), [[]])
+            i = int(msg["params"].get("cursor") or 0)
+            more = i + 1 < len(pages)
+            result = {"data": pages[i], "nextCursor": str(i + 1) if more else None}
+        elif method == "thread/delete":
+            self.deleted.append(msg["params"]["threadId"])
         elif method == "thread/realtime/start":
             # A notification racing ahead of the reply must not be lost.
             for note in self.after_start:
@@ -404,3 +415,49 @@ async def test_one_relay_call_per_topic_and_a_cap(
     await codex_voice.shutdown()  # the bot stopping ends what it holds
     assert "thread/realtime/stop" in second.methods() and second.closed
     assert not codex_voice._relay_calls
+
+
+async def test_old_relay_threads_are_deleted_and_nothing_else(daemon) -> None:
+    relay, now = "/cfg/voice-relay", time.time()
+    old, fresh = now - codex_voice.RELAY_KEEP_SEC - 60, now - 3600
+    d = daemon([])
+    d.listing = {
+        True: [  # two pages: the second must be read too
+            [
+                {"id": "a-old", "cwd": relay, "updatedAt": old},
+                {"id": "a-fresh", "cwd": relay, "updatedAt": fresh},
+            ],
+            [
+                {"id": "a-old2", "cwd": relay, "createdAt": old},
+                {"id": "undated", "cwd": relay},
+                # a Codex that ignored the filter: someone's own session
+                {"id": "users", "cwd": "/home/user/project", "updatedAt": old},
+            ],
+        ],
+        False: [[{"id": "left-live", "cwd": relay, "updatedAt": old}]],
+    }
+    assert await codex_voice.sweep_relays("codex", relay) == 3
+    assert d.deleted == ["a-old", "a-old2", "left-live"]
+    lists = [m["params"] for m in d.sent if m.get("method") == "thread/list"]
+    assert all(p["cwd"] == relay for p in lists)
+    assert d.closed
+
+
+async def test_a_failed_listing_deletes_nothing(daemon) -> None:
+    d = daemon([])
+    d.listing = {True: [[{"id": "x", "cwd": "/r", "updatedAt": 0}]]}
+    original = d.send
+
+    async def refuse(raw: str) -> None:
+        msg = json.loads(raw)
+        if msg.get("method") == "thread/list":
+            await d.inbox.put(
+                json.dumps({"id": msg["id"], "error": {"message": "no such method"}})
+            )
+            return
+        await original(raw)
+
+    d.send = refuse  # type: ignore[method-assign]
+    with pytest.raises(VoiceError):
+        await codex_voice.sweep_relays("codex", "/r")
+    assert d.deleted == [] and d.closed

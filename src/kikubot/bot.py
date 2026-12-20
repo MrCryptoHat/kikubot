@@ -146,7 +146,7 @@ from .handlers.diff_view import capture_and_send as capture_and_send_diffs
 from .runtimes import get_runtime
 from .handlers.provisioning import wait_for_topic
 from . import codex_voice
-from .handlers import quiet_turn, voice_relay
+from .handlers import quiet_turn, voice_call, voice_relay
 from .handlers import send_markers
 from .handlers.reaction_confirm import handle_message_reaction
 from .handlers.task_pin import (
@@ -183,6 +183,7 @@ session_monitor: SessionMonitor | None = None
 
 # Status polling task
 _status_poll_task: asyncio.Task | None = None
+_relay_janitor_task: asyncio.Task | None = None
 _boot_resume_task: asyncio.Task | None = None
 
 # /inject unix-socket server runner (None when KIKUBOT_INJECT_TOKEN is unset).
@@ -1400,6 +1401,8 @@ async def post_init(application: Application) -> None:
     global _loop_watch_task, _warm_task
     _loop_watch_task = asyncio.create_task(_watch_event_loop())
     _warm_task = asyncio.create_task(_keep_connection_warm(application.bot))
+    global _relay_janitor_task
+    _relay_janitor_task = asyncio.create_task(voice_call.relay_janitor())
     logger.info("Status polling task started")
 
     # Windows lost with the previous tmux server come back on their sessions
@@ -1448,6 +1451,8 @@ async def post_shutdown(application: Application) -> None:
         _loop_watch_task.cancel()
     if _warm_task is not None:
         _warm_task.cancel()
+    if _relay_janitor_task is not None:
+        _relay_janitor_task.cancel()
 
     global _inject_runner
     if _inject_runner is not None:

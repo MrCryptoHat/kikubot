@@ -103,6 +103,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- A voice call's relay thread no longer stays on the server for good. Codex
+  archives it with the call's whole text (everything said on both sides, plus
+  the topic's recent conversation the voice started with); the bot now
+  deletes it, with its history and log lines, 7 days after the call.
 - Permission prompts from Claude Code 2.1.353 reach the topic again, including
   a hook's «Do you want to proceed?». That version draws the input box's
   labeled border under the dialog and moved «esc to cancel» to the end of the

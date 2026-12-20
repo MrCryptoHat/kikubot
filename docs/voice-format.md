@@ -28,7 +28,9 @@ for a Claude Code topic.
   that already settles by itself and passes on only the rest. A turn the
   topic doesn't show (a quiet one, a no-reply) isn't passed on. An answer taking over 2 minutes is left
   to the topic. The bot keeps the relay's connection until the call closes,
-  then archives the relay. The relay adds a few seconds per request;
+  then archives the relay. An archived relay still holds the call's whole
+  text (what the user said, the voice's replies, the opening note), so the
+  bot deletes it through Codex 7 days after its last change. The relay adds a few seconds per request;
   `KIKUBOT_VOICE_RELAY_MODEL` picks a small fast Codex model for it.
 - Other runtimes answer `no_voice`.
 

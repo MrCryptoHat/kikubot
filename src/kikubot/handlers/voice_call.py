@@ -25,6 +25,7 @@ import re
 import time
 import zlib
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from telegram import (
     Bot,
@@ -57,6 +58,9 @@ _OFFER_POLL_SEC = 0.05
 _ONE_MESSAGE_UNITS = 4000
 _KEEP_MAX = 32
 MAX_PIECES = 24
+# Old relay threads are looked for this long after boot, then this often.
+RELAY_SWEEP_FIRST_SEC = 300.0
+RELAY_SWEEP_SEC = 6 * 3600.0
 # The caller's speech style rides with the offer (the client keeps it, so
 # every bot gets the same); past this it is not a style any more.
 MAX_STYLE_CHARS = 2000
@@ -215,6 +219,33 @@ def _voice_note(binding: str, cwd: str) -> str:
     )
 
 
+def _relay_dir() -> Path:
+    """The relays' working folder: what marks a Codex thread as a relay."""
+    return config.config_dir / "voice-relay"
+
+
+async def relay_janitor() -> None:
+    """Delete relay threads past their keep, every few hours, for good.
+
+    A finished relay is archived, not gone (codex_voice.RELAY_KEEP_SEC says
+    what it holds). Skipped where no relay ever ran, so a host without calls
+    never starts Codex for this.
+    """
+    await asyncio.sleep(RELAY_SWEEP_FIRST_SEC)
+    while True:
+        binary = get_runtime(CODEX_RUNTIME).cli_binary()
+        folder = _relay_dir()
+        if binary is not None and folder.is_dir():
+            try:
+                n = await codex_voice.sweep_relays(binary, str(folder))
+            except Exception as e:  # Codex down or changed: try again later
+                logger.warning("voice: old relay threads not deleted: %s", e)
+            else:
+                if n:
+                    logger.info("voice: deleted %d relay thread(s) past keep", n)
+        await asyncio.sleep(RELAY_SWEEP_SEC)
+
+
 async def _start(
     bot: Bot | None,
     user_id: int,
@@ -260,7 +291,7 @@ async def _start(
             binary = get_runtime(CODEX_RUNTIME).cli_binary()
             if binary is None:
                 return _failed("no_voice")
-            relay_dir = config.config_dir / "voice-relay"
+            relay_dir = _relay_dir()
             relay_dir.mkdir(parents=True, exist_ok=True)
             folder = (
                 f"the folder {state.cwd}" if state and state.cwd else "its container"

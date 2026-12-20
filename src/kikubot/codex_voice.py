@@ -671,6 +671,59 @@ async def _archive(srv: _AppServer, relay_id: str) -> None:
         logger.info("voice: relay thread %s not archived: %s", relay_id, e)
 
 
+# An archived relay thread still holds its call's whole text: everything the
+# user said, the voice's replies, the opening note with the topic's recent
+# conversation. Kept this long after its last change, to look into a call
+# that went wrong, then deleted. `thread/delete` takes the rollout file, the
+# thread's history rows and its log lines (checked on Codex 0.179).
+RELAY_KEEP_SEC = 7 * 24 * 3600
+_SWEEP_CALL_SEC = 30.0
+
+
+async def sweep_relays(
+    codex_bin: str, cwd: str, *, keep_sec: float = RELAY_KEEP_SEC
+) -> int:
+    """Delete relay threads in ``cwd`` unchanged for ``keep_sec``; their count.
+
+    Live ones too: a bot killed mid-call never archived its relay. A call
+    lasts at most RELAY_CALL_MAX_SEC, far under the keep, so a running one
+    is never old enough. Every thread's own cwd is checked again before it
+    goes: a Codex that ignored the filter must not cost the user a session.
+    """
+    cutoff = time.time() - keep_sec
+    srv = _AppServer(codex_bin)
+    deleted = 0
+    try:
+        await srv.open()
+        for archived in (True, False):
+            old: list[str] = []
+            cursor: str | None = None
+            while True:
+                params: dict[str, Any] = {"archived": archived, "cwd": cwd}
+                if cursor:
+                    params["cursor"] = cursor
+                page = await asyncio.wait_for(
+                    srv.call("thread/list", params), _SWEEP_CALL_SEC
+                )
+                for t in page.get("data") or []:
+                    if not isinstance(t, dict) or t.get("cwd") != cwd:
+                        continue
+                    when = t.get("updatedAt") or t.get("createdAt")
+                    if t.get("id") and isinstance(when, int | float) and when < cutoff:
+                        old.append(str(t["id"]))
+                cursor = page.get("nextCursor") or None
+                if not cursor:
+                    break
+            for tid in old:  # after the listing: deleting shifts its pages
+                await asyncio.wait_for(
+                    srv.call("thread/delete", {"threadId": tid}), _SWEEP_CALL_SEC
+                )
+                deleted += 1
+    finally:
+        await srv.close()
+    return deleted
+
+
 async def _hold(
     srv: _AppServer, relay_id: str, ended: Callable[[], object] | None = None
 ) -> None:
