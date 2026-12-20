@@ -492,7 +492,7 @@ async def test_a_bot_stop_says_goodbye_a_new_call_doesnt(
     first = _relay_daemon(daemon)
     await _start_relay(AsyncMock(), key="@6")
     second = _relay_daemon(daemon)
-    await _start_relay(AsyncMock(), key="@6")  # that phone moved on
+    await _start_relay(AsyncMock(), key="@6", bye="c0de")  # that phone moved on
     assert "thread/realtime/stop" in first.methods()
     assert "thread/realtime/appendText" not in first.methods()
     await codex_voice.shutdown()
@@ -501,6 +501,7 @@ async def test_a_bot_stop_says_goodbye_a_new_call_doesnt(
         m for m in second.sent if m.get("method") == "thread/realtime/appendText"
     )
     assert bye["params"]["threadId"] == RELAY and "restarting" in bye["params"]["text"]
+    assert "[c0de]" in bye["params"]["text"]  # the phone hangs up on it
     assert methods.index("thread/realtime/appendText") < methods.index(
         "thread/realtime/stop"
     )
@@ -518,6 +519,7 @@ async def test_the_time_cap_says_goodbye_too(
     methods = d.methods()
     bye = next(m for m in d.sent if m.get("method") == "thread/realtime/appendText")
     assert "two-hour" in bye["params"]["text"]
+    assert "hangs up" not in bye["params"]["text"]  # no code given, none shown
     assert methods.index("thread/realtime/appendText") < methods.index(
         "thread/realtime/stop"
     )

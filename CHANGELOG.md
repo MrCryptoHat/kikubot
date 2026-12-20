@@ -110,7 +110,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 - A voice call the bot ends itself (a restart, the 2-hour cap) no longer
   leaves the voice talking with no agent behind it: the voice first tells
   the user the call is over. Ending the relay never hung up the phone's
-  line to OpenAI, so the voice went on answering «let me check».
+  line to OpenAI, so the voice went on answering «let me check». A relay
+  call's answer carries a per-call `bye` code that the goodbye repeats, so
+  the client app can hang up by itself.
 - A voice call's relay thread no longer stays on the server for good. Codex
   archives it with the call's whole text (everything said on both sides, plus
   the topic's recent conversation the voice started with); the bot now

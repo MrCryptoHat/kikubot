@@ -385,6 +385,7 @@ async def start_relay_call(
     on_up: Callable[[Progress], None] | None = None,
     on_down: Callable[[Progress], None] | None = None,
     key: str = "",
+    bye: str = "",
 ) -> str:
     """Start a call on a fresh relay thread; return the answer SDP.
 
@@ -401,6 +402,9 @@ async def start_relay_call(
     past ``MAX_RELAY_CALLS`` at once, a start is ``busy``. The connection
     stays open in the background until the call closes. ``cwd`` is the
     relay's own (empty) folder, ``instructions`` its developer instructions.
+    ``bye`` is the call's own hang-up code, shown in the goodbye the bot has
+    the voice say when it ends the call (see FAREWELL_SEC): the phone,
+    which got it with the answer, hangs up when it sees it.
     Raises ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
     """
     old = _relay_by_key.get(key) if key else None
@@ -421,6 +425,7 @@ async def start_relay_call(
             on_up,
             on_down,
             key,
+            bye,
         )
     )
 
@@ -600,6 +605,7 @@ async def _relay(
     on_up: Callable[[Progress], None] | None,
     on_down: Callable[[Progress], None] | None,
     key: str = "",
+    bye: str = "",
 ) -> str:
     relay_id = ""
 
@@ -656,7 +662,7 @@ async def _relay(
         if on_up is not None:
             on_up(progress)
         down = (lambda: on_down(progress)) if on_down is not None else None
-        task = asyncio.create_task(_hold(srv, relay_id, down))
+        task = asyncio.create_task(_hold(srv, relay_id, down, bye))
         # Let it start: a task cancelled before its first step never runs its
         # `finally`, and a call ended that early would leave its thread up.
         await asyncio.sleep(0)
@@ -692,8 +698,14 @@ async def _relay(
             await srv.close(log_stderr=True)
 
 
-async def _farewell(srv: _AppServer, relay_id: str, text: str) -> None:
-    """Have the voice tell the user the call is ending (see FAREWELL_SEC)."""
+async def _farewell(srv: _AppServer, relay_id: str, text: str, bye: str) -> None:
+    """Have the voice tell the user the call is ending (see FAREWELL_SEC).
+
+    With the call's hang-up code the phone hangs up after the goodbye: the
+    code reaches it as part of this item, among the call's events.
+    """
+    if bye:
+        text += f" The phone hangs up by itself: don't read this code out [{bye}]."
     try:
         await asyncio.wait_for(
             srv.call(
@@ -778,7 +790,10 @@ async def sweep_relays(
 
 
 async def _hold(
-    srv: _AppServer, relay_id: str, ended: Callable[[], object] | None = None
+    srv: _AppServer,
+    relay_id: str,
+    ended: Callable[[], object] | None = None,
+    bye: str = "",
 ) -> None:
     """Keep a relay call's connection until Codex reports the call closed.
 
@@ -810,14 +825,14 @@ async def _hold(
                 reason = "ended"
                 break
         else:
-            await _farewell(srv, relay_id, _BYE_TIME_CAP)
+            await _farewell(srv, relay_id, _BYE_TIME_CAP, bye)
             await _stop(srv, relay_id)
     except asyncio.CancelledError as e:
         reason = "was stopped by the bot"
         # The same topic calling again needs no goodbye: that phone has
         # moved on to the new call.
         if e.args and e.args[0] == _BOT_STOPPING:
-            await _farewell(srv, relay_id, _BYE_RESTART)
+            await _farewell(srv, relay_id, _BYE_RESTART, bye)
         await _stop(srv, relay_id)
         raise
     finally:

@@ -22,6 +22,7 @@ import base64
 import json
 import logging
 import re
+import secrets
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -306,6 +307,7 @@ async def _start(
                     bot, user_id, thread_id, binding, text, first=first
                 )
 
+            bye = secrets.token_urlsafe(12)
             sdp = await codex_voice.start_relay_call(
                 binary,
                 offer,
@@ -324,7 +326,9 @@ async def _start(
                 on_up=lambda push: voice_relay.watch(binding, push),
                 on_down=lambda push: voice_relay.unwatch(binding, push),
                 key=binding,
+                bye=bye,
             )
+            return {"v": 1, "ok": True, "sdp": sdp, "bye": bye}
         else:
             return _failed("no_voice")
     except codex_voice.VoiceError as e:

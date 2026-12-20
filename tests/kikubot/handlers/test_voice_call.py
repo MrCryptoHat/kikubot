@@ -241,8 +241,12 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     await _send(_pack(), thread=43, bot=bot)
     await _settle()
     assert env.calls == []  # not the Codex path
-    assert _first(await _ask(thread=43)) == {"v": 1, "ok": True, "sdp": ANSWER}
+    answer = _first(await _ask(thread=43))
     [r] = relayed
+    # The call's own hang-up code: in the goodbye if the bot ends the call,
+    # and with the answer, so the phone knows it when it sees it.
+    assert answer == {"v": 1, "ok": True, "sdp": ANSWER, "bye": r["bye"]}
+    assert len(r["bye"]) >= 16
     assert (r["binary"], r["offer"], r["model"]) == ("/bin/codex", OFFER, "small")
     assert (
         r["cwd"] == str(tmp_path / "voice-relay")

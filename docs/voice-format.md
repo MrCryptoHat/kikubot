@@ -111,8 +111,12 @@ The result is an article `voice.v1.json`; its `message_text` is one of:
 ```json
 {"v":1,"state":"pending"}
 {"v":1,"ok":true,"sdp":"v=0\r\n…"}
+{"v":1,"ok":true,"sdp":"v=0\r\n…","bye":"Zk3…"}
 {"v":1,"ok":false,"error":"no_voice"}
 ```
+
+`bye`, on a relay call only, is that call's hang-up code (see
+[The call](#3-the-call)).
 
 An answer SDP over one message (4000 UTF-16 units) comes in parts, as in
 [Screen](agent-status-format.md#screen): `voice.v1.json` carries
@@ -135,6 +139,15 @@ about 1.5 KB and fit one message.
 Set the answer as the remote description. The call ends when the phone closes
 its peer connection. It also ends if the Codex daemon restarts (Codex updates
 itself), or for a relay after 2 hours.
+
+Ending a relay doesn't hang up the phone's line to OpenAI: the voice would
+talk on with no agent behind it. So when the bot ends a relay call itself
+(it is stopping, or the 2-hour cap), it first adds a `[BACKEND]` user item
+asking the voice to say goodbye, with the call's `bye` code in it in square
+brackets. The item reaches the phone among the call's `oai-events`. Hang up
+when a user item's text contains `[<bye>]`, once the goodbye has played
+(`output_audio_buffer.stopped`) or after 10 s at most. The code is random per
+call, so nothing else can carry it.
 
 Through a Codex topic the voice has the whole power of that session, with the
 same sandbox and permissions as typing into the topic. Through a relay it has
