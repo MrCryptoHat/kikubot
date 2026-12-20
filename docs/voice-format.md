@@ -111,12 +111,15 @@ The result is an article `voice.v1.json`; its `message_text` is one of:
 ```json
 {"v":1,"state":"pending"}
 {"v":1,"ok":true,"sdp":"v=0\r\n…"}
-{"v":1,"ok":true,"sdp":"v=0\r\n…","bye":"Zk3…"}
+{"v":1,"ok":true,"sdp":"v=0\r\n…","call":"live"}
+{"v":1,"ok":true,"call":"ended"}
 {"v":1,"ok":false,"error":"no_voice"}
 ```
 
-`bye`, on a relay call only, is that call's hang-up code (see
-[The call](#3-the-call)).
+`call` comes only with a relay call, the one kind the bot holds: `live`
+while it does, `ended` for a minute after it no longer does (see
+[The call](#3-the-call)). Such an offer is kept for as long as its call is
+live, not just a minute.
 
 An answer SDP over one message (4000 UTF-16 units) comes in parts, as in
 [Screen](agent-status-format.md#screen): `voice.v1.json` carries
@@ -140,14 +143,22 @@ Set the answer as the remote description. The call ends when the phone closes
 its peer connection. It also ends if the Codex daemon restarts (Codex updates
 itself), or for a relay after 2 hours.
 
-Ending a relay doesn't hang up the phone's line to OpenAI: the voice would
-talk on with no agent behind it. So when the bot ends a relay call itself
-(it is stopping, or the 2-hour cap), it first adds a `[BACKEND]` user item
-asking the voice to say goodbye, with the call's `bye` code in it in square
-brackets. The item reaches the phone among the call's `oai-events`. Hang up
-when a user item's text contains `[<bye>]`, once the goodbye has played
-(`output_audio_buffer.stopped`) or after 10 s at most. The code is random per
-call, so nothing else can carry it.
+Ending a relay doesn't hang up the phone's line to OpenAI: the voice talks on
+with no agent behind it. The bot has it say goodbye first, but only the phone
+can hang up, and `oai-events` carries no text of what the bot adds: a relay
+call's channel speaks Codex's own protocol (`session.started`,
+`turn.created`/`turn.done`, `delegation.*`, `session.context.appended`,
+`session.usage.updated`, transcripts), and an added item shows only as
+`{"type":"session.context.appended","start_ms":…,"end_ms":…}`. So for a relay
+call (`call` in the answer):
+
+- On each `session.context.appended`, poll the offer as above.
+- `"call":"ended"`, or `no_offer` (a restarted bot no longer knows the call):
+  hang up after the voice's next `turn.done` with `turn.role` `assistant`
+  (the goodbye), or after 10 s at most. A call the bot ends reads `ended`
+  before its goodbye is added, so the poll it triggers already says so.
+- No answer to the poll (the bot is restarting): ask again a few seconds
+  later; that alone is no reason to hang up.
 
 Through a Codex topic the voice has the whole power of that session, with the
 same sandbox and permissions as typing into the topic. Through a relay it has

@@ -22,9 +22,9 @@ import base64
 import json
 import logging
 import re
-import secrets
 import time
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,6 +89,10 @@ class _Offer:
     done: asyncio.Event = field(default_factory=asyncio.Event)
     answer: dict[str, object] | None = None
     finished: float = 0.0
+    # A relay call the bot holds: "live" while it does, "ended" once it no
+    # longer does (`finished` restarts then). "" for a call the bot doesn't
+    # hold (a Codex topic's) or no call at all.
+    call: str = ""
 
 
 # (chat_id, offer id) -> that offer. The phone makes up the id.
@@ -99,15 +103,17 @@ def _prune(now: float) -> None:
     stale = [
         k
         for k, o in _offers.items()
-        if (o.done.is_set() and now - o.finished > ANSWER_KEEP_SEC)
+        if (o.done.is_set() and o.call != "live" and now - o.finished > ANSWER_KEEP_SEC)
         or (
             o.task is None and not o.done.is_set() and now - o.touched > ANSWER_KEEP_SEC
         )
     ]
     for k in stale:
         del _offers[k]
-    while len(_offers) > _KEEP_MAX:  # oldest first; dicts keep insertion order
-        del _offers[next(iter(_offers))]
+    # Oldest first (dicts keep insertion order), never a call still up.
+    over = len(_offers) - _KEEP_MAX
+    for k in [k for k, o in _offers.items() if o.call != "live"][: max(over, 0)]:
+        del _offers[k]
 
 
 def _failed(code: str) -> dict[str, object]:
@@ -121,9 +127,17 @@ def _finish(offer: _Offer, answer: dict[str, object]) -> None:
 
 
 def _state(offer: _Offer) -> dict[str, object]:
+    if offer.call == "ended":
+        return {"v": 1, "ok": True, "call": "ended"}
     if offer.done.is_set() and offer.answer:
-        return offer.answer
+        return {**offer.answer, "call": "live"} if offer.call else offer.answer
     return {"v": 1, "state": "pending"}
+
+
+def _call_ended(offer: _Offer) -> None:
+    """The bot no longer holds this call: polls say so for a minute."""
+    offer.call = "ended"
+    offer.finished = time.monotonic()
 
 
 def _assemble(offer: _Offer) -> tuple[str, str] | None:
@@ -254,11 +268,14 @@ async def _start(
     thread_id: int,
     offer: str,
     style: str = "",
+    on_call: Callable[[str], None] | None = None,
 ) -> dict:
     """The final answer for an offer: the call's SDP or what stopped it.
 
     A Codex topic takes the call into its own session; a topic whose runtime
-    has ``voice_relay`` (Claude Code) gets it through a relay thread.
+    has ``voice_relay`` (Claude Code) gets it through a relay thread, which
+    the bot holds: ``on_call`` hears "live" once it is up and "ended" when
+    the bot no longer holds it.
     """
     binding = session_manager.get_window_for_thread(user_id, thread_id)
     # The topic check of inline `status`: the user's OWN agent, in that group.
@@ -307,7 +324,11 @@ async def _start(
                     bot, user_id, thread_id, binding, text, first=first
                 )
 
-            bye = secrets.token_urlsafe(12)
+            def down(push: codex_voice.Progress) -> None:
+                voice_relay.unwatch(binding, push)
+                if on_call is not None:
+                    on_call("ended")
+
             sdp = await codex_voice.start_relay_call(
                 binary,
                 offer,
@@ -324,11 +345,11 @@ async def _start(
                 ask=ask,
                 model=config.voice_relay_model,
                 on_up=lambda push: voice_relay.watch(binding, push),
-                on_down=lambda push: voice_relay.unwatch(binding, push),
+                on_down=down,
                 key=binding,
-                bye=bye,
             )
-            return {"v": 1, "ok": True, "sdp": sdp, "bye": bye}
+            if on_call is not None:
+                on_call("live")
         else:
             return _failed("no_voice")
     except codex_voice.VoiceError as e:
@@ -344,8 +365,16 @@ async def _run(
     sdp: str,
     style: str,
 ) -> None:
+    def on_call(state: str) -> None:
+        if state == "ended":
+            _call_ended(offer)
+        elif not offer.call:  # never revive a call that already ended
+            offer.call = state
+
     try:
-        answer = await _start(bot, user_id, chat_id, offer.thread_id, sdp, style)
+        answer = await _start(
+            bot, user_id, chat_id, offer.thread_id, sdp, style, on_call=on_call
+        )
     except Exception:  # a protocol change after a Codex update, and the like
         logger.exception("voice: start failed")
         answer = _failed("failed")

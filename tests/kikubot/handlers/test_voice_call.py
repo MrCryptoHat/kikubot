@@ -241,12 +241,10 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     await _send(_pack(), thread=43, bot=bot)
     await _settle()
     assert env.calls == []  # not the Codex path
-    answer = _first(await _ask(thread=43))
+    # The bot holds a relay call: a poll says it is up.
+    live = {"v": 1, "ok": True, "sdp": ANSWER, "call": "live"}
+    assert _first(await _ask(thread=43)) == live
     [r] = relayed
-    # The call's own hang-up code: in the goodbye if the bot ends the call,
-    # and with the answer, so the phone knows it when it sees it.
-    assert answer == {"v": 1, "ok": True, "sdp": ANSWER, "bye": r["bye"]}
-    assert len(r["bye"]) >= 16
     assert (r["binary"], r["offer"], r["model"]) == ("/bin/codex", OFFER, "small")
     assert (
         r["cwd"] == str(tmp_path / "voice-relay")
@@ -261,6 +259,8 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     assert voice_call.voice_relay._watchers["@6"] is push
     r["on_down"](push)
     assert "@6" not in voice_call.voice_relay._watchers
+    # The relay is gone (a restart, the cap): the phone's poll learns it.
+    assert _first(await _ask(thread=43)) == {"v": 1, "ok": True, "call": "ended"}
     # The relay's requests reach this topic's own agent.
     assert await r["ask"]("status?") == "all green"
     assert await r["ask"]("and now?") == "all green"
@@ -487,3 +487,36 @@ async def test_a_failed_sweep_is_tried_again_later(env, monkeypatch, tmp_path) -
     sweep = AsyncMock(side_effect=codex_voice.VoiceError("failed", "gone"))
     await _one_sweep(monkeypatch, tmp_path, sweep)
     sweep.assert_awaited_once()
+
+
+async def test_a_held_call_outlives_the_answer_minute(
+    env, monkeypatch, tmp_path
+) -> None:
+    """The phone polls a relay call's state for as long as it lasts; once the
+    bot no longer holds it, for a minute more, then the offer is forgotten
+    (as after a bot restart, which the phone takes for the same)."""
+    monkeypatch.setattr(voice_call.config, "config_dir", tmp_path)
+    downs: list = []
+
+    async def fake_relay(binary, offer, **kw):
+        downs.append(kw["on_down"])
+        return ANSWER
+
+    monkeypatch.setattr(codex_voice, "start_relay_call", fake_relay)
+    monkeypatch.setattr(
+        voice_call.voice_relay, "recent_history", AsyncMock(return_value="")
+    )
+    await _send(_pack(), thread=43, bot=object())
+    await _settle()
+    monkeypatch.setattr(voice_call, "ANSWER_KEEP_SEC", -1)
+    monkeypatch.setattr(voice_call, "INLINE_HOLD_SEC", 0.05)
+    assert _first(await _ask(thread=43))["call"] == "live"  # past the minute
+    downs[0](AsyncMock())
+    assert _first(await _ask(thread=43))["error"] == "no_offer"
+
+
+async def test_a_codex_topic_call_has_no_call_state(env) -> None:
+    """The bot doesn't hold a Codex topic's call: no state to promise."""
+    await _send(_pack())
+    await _settle()
+    assert "call" not in _first(await _ask())
