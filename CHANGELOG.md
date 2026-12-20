@@ -88,6 +88,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Changed
 
+- A voice call's relay spends about a third less of the ChatGPT plan per
+  request: its thread gets a short prompt of its own instead of Codex's
+  coding prompt, and no permission, environment or apps blocks (measured on
+  gpt-6-luna: ~25k tokens per request down to ~16k).
 - **Renamed: ccbot is now Kiku Bot** — package and command `kikubot`, data dir
   `~/.kikubot`, variables `KIKUBOT_*`, tmux session `kikubot`, plugins
   `kikubot.<name>`, repository `MrCryptoHat/kikubot`. The old names are not

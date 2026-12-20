@@ -303,6 +303,11 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
     features = start["config"]["features"]
     assert features["shell_tool"] is False and features["unified_exec"] is False
     assert start["config"]["web_search"] == "disabled"
+    # Nothing it doesn't need resent on every call: no coding prompt, no
+    # permission/environment/apps blocks.
+    assert start["baseInstructions"] == codex_voice.RELAY_BASE_INSTRUCTIONS
+    assert start["config"]["include_permissions_instructions"] is False
+    assert start["config"]["include_environment_context"] is False
     rt = next(m for m in d.sent if m.get("method") == "thread/realtime/start")["params"]
     assert rt["threadId"] == RELAY
     assert rt["initialItems"] == [

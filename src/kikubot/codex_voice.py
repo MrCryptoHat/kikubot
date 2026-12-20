@@ -98,8 +98,20 @@ Progress = Callable[[str], Awaitable[None]]
 # network, a clock, goals, apply_patch (the sandbox is read-only), and
 # sub-agents, which inherit all of this (verified on Codex 0.179.0: a spawned
 # one had no shell either).
+#
+# The include_* switches and the short base prompt (RELAY_BASE_INSTRUCTIONS)
+# cut what every model call resends: Codex's built-in coding prompt (~18k
+# characters) and its permission, environment, apps and collaboration
+# blocks. Measured on Codex 0.179 + gpt-6-luna: ~25k tokens per request down
+# to ~16k, every request still passed on. The include_* keys aren't in the
+# config reference; re-check them when the canary reports a Codex update.
+# What stays is Codex's global AGENTS.md, which no key turns off.
 _RELAY_CONFIG: dict[str, Any] = {
     "model_reasoning_effort": "low",
+    "include_permissions_instructions": False,
+    "include_environment_context": False,
+    "include_apps_instructions": False,
+    "include_collaboration_mode_instructions": False,
     "features": {
         "shell_tool": False,
         "unified_exec": False,
@@ -113,8 +125,17 @@ _RELAY_CONFIG: dict[str, Any] = {
         "apps": False,
     },
     "web_search": "disabled",
-    "skills": {"enabled": False},
+    "skills": {"enabled": False, "include_instructions": False},
 }
+
+# Replaces Codex's built-in prompt in a relay thread (thread/start
+# `baseInstructions`); what to do is in the developer instructions.
+RELAY_BASE_INSTRUCTIONS = (
+    "You are a relay inside a voice call. A voice model hands you the user's"
+    " requests; you pass each one to the user's agent with the ask_agent tool"
+    " and return the agent's answer. Follow the developer instructions exactly."
+    " Reply in plain text, never with code or markdown."
+)
 
 # Realtime notifications carry only a threadId: two starts on one thread
 # could swap answers, so one start at a time across the whole bot.
@@ -604,6 +625,7 @@ async def _relay(
             "cwd": cwd,
             "sandbox": "read-only",
             "approvalPolicy": "never",
+            "baseInstructions": RELAY_BASE_INSTRUCTIONS,
             "developerInstructions": instructions,
             "dynamicTools": [_ASK_TOOL_SPEC],
             "config": _RELAY_CONFIG,
