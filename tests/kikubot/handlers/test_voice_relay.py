@@ -21,8 +21,30 @@ def _m(text: str, **kw) -> NewMessage:
     return NewMessage(session_id="s", text=text, is_complete=True, **kw)
 
 
+def _entry(kind: str, **kw) -> str:
+    return json.dumps({"type": kind, **kw}) + "\n"
+
+
+def _prompt(text: str) -> str:
+    return _entry("user", message={"role": "user", "content": text})
+
+
+def _tool_result() -> str:
+    content = [{"type": "tool_result", "content": "ok"}]
+    return _entry("user", message={"role": "user", "content": content})
+
+
+def _said(text: str, stop: str = "end_turn") -> str:
+    content = [{"type": "text", "text": text}]
+    return _entry("assistant", message={"stop_reason": stop, "content": content})
+
+
+def _end() -> str:
+    return _entry("system", subtype="turn_duration")
+
+
 class _Agent:
-    """The pane and the delivery path, as the relay sees them."""
+    """The pane, the transcript and the delivery path, as the relay sees them."""
 
     def __init__(self, status: str = "sent") -> None:
         self.status = status
@@ -36,6 +58,16 @@ class _Agent:
         self.sm.window_runtime.return_value = "claude"
         # No transcript by default: the pane decides (a runtime without marks).
         self.sm.resolve_session_file_for_window.return_value = None
+        self.transcript = None
+
+    def use_transcript(self, path) -> None:
+        self.transcript = path
+        path.write_text(_prompt("earlier") + _said("earlier answer") + _end())
+        self.sm.resolve_session_file_for_window.return_value = path
+
+    def write(self, *lines: str) -> None:
+        with self.transcript.open("a") as f:
+            f.write("".join(lines))
 
     async def deliver(self, _uid, _thread, _wid, text, *, bot=None):
         self.typed.append(text)
@@ -49,9 +81,16 @@ def agent(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(voice_relay, "deliver_user_text", a.deliver)
     monkeypatch.setattr(voice_relay, "safe_send", AsyncMock())
     monkeypatch.setattr(voice_relay, "_asks", {})
+    monkeypatch.setattr(voice_relay, "_answered", {})
+    monkeypatch.setattr(voice_relay, "_watchers", {})
     monkeypatch.setattr(voice_relay, "SETTLE_SEC", 0.05)
     monkeypatch.setattr(voice_relay, "POLL_SEC", 0.01)
+    monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 2.0)
     return a
+
+
+def _ask(request: str) -> asyncio.Task[str]:
+    return asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, request))
 
 
 async def _turn(*msgs: NewMessage) -> None:
@@ -60,214 +99,161 @@ async def _turn(*msgs: NewMessage) -> None:
         voice_relay.observe(WID, m)
 
 
-async def test_the_turn_answers_and_interim_texts_go_on_at_once(agent) -> None:
-    progress = AsyncMock()
-    task = asyncio.create_task(
-        voice_relay.ask(
-            MagicMock(), 1, 42, WID, "what is left to do?", progress=progress
-        )
-    )
-    await asyncio.sleep(0.02)
+# -- The answer from the transcript ------------------------------------------
+
+
+async def test_the_request_goes_at_once_and_its_turn_answers(agent, tmp_path) -> None:
+    agent.use_transcript(tmp_path / "s.jsonl")
+    task = _ask("what is left to do?")
+    await asyncio.sleep(0.05)
     assert agent.typed == ["(voice call) what is left to do?"]
-    await _turn(
-        _m("(voice call) what is left to do?", role="user"),
-        _m("Reading the plan…"),
-        _m("Two items: the docs and the tests."),
-    )
-    assert await task == "Two items: the docs and the tests."
-    progress.assert_awaited_once_with("Reading the plan…")
     post = voice_relay.safe_send.await_args
     assert post.args[2] == "🎙 what is left to do?"
     assert post.kwargs == {"message_thread_id": 42, "disable_notification": True}
-
-
-async def test_texts_of_an_earlier_turn_are_not_the_answer(agent) -> None:
-    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "status?"))
-    await _turn(
-        _m("finishing the earlier task"),  # before our prompt is taken
-        _m("(voice call) status?", role="user"),
-        _m("All green."),
+    agent.write(
+        _prompt("(voice call) what is left to do?"),
+        _said("Reading the plan…", "tool_use"),
+        _tool_result(),
+        _said("Two items:"),
+        _said("the docs and the tests."),
+        _end(),
     )
-    assert await task == "All green."
+    assert await asyncio.wait_for(task, 1) == "Two items:\n\nthe docs and the tests."
 
 
-async def test_a_busy_agent_is_waited_for(agent) -> None:
-    agent.working = True
-    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "status?"))
-    await _turn(_m("(voice call) status?", role="user"), _m("All green."))
-    await asyncio.sleep(0.15)
-    assert not task.done()  # transcript still, but the pane says working
-    agent.working = False
-    assert await task == "All green."
+async def test_the_pane_cant_end_a_turn_the_transcript_keeps_open(
+    agent, tmp_path
+) -> None:
+    # The pane reads idle all along (a status line the parser doesn't know):
+    # the agent is still thinking until the transcript closes the turn.
+    agent.use_transcript(tmp_path / "s.jsonl")
+    task = _ask("status?")
+    agent.write(_prompt("(voice call) status?"), _said("Checking…", "tool_use"))
+    await asyncio.sleep(0.3)
+    assert not task.done()
+    agent.write(_tool_result(), _said("All green."), _end())
+    assert await asyncio.wait_for(task, 1) == "All green."
 
 
-async def test_a_dialog_mid_turn_is_reported(agent, monkeypatch) -> None:
+async def test_requests_dont_wait_for_each_other(agent, tmp_path) -> None:
+    agent.use_transcript(tmp_path / "s.jsonl")
+    first, second = _ask("run the tests"), _ask("what time is it")
+    await asyncio.sleep(0.05)
+    assert agent.typed == ["(voice call) run the tests", "(voice call) what time is it"]
+    agent.write(_prompt("(voice call) run the tests"), _said("Running…", "tool_use"))
+    agent.write(_tool_result(), _said("All tests pass."), _end())
+    agent.write(_prompt("(voice call) what time is it"), _said("15:20."), _end())
+    assert await asyncio.wait_for(first, 1) == "All tests pass."
+    assert await asyncio.wait_for(second, 1) == "15:20."
+
+
+async def test_joined_requests_share_one_answer(agent, tmp_path) -> None:
+    # Prompts queued while the agent worked reach it joined into one.
+    agent.use_transcript(tmp_path / "s.jsonl")
+    first, second = _ask("check the log"), _ask("and the disk")
+    await asyncio.sleep(0.05)
+    joined = "(voice call) check the log\n(voice call) and the disk"
+    agent.write(_prompt(joined), _said("Log clean, disk 40% full."), _end())
+    answers = {await asyncio.wait_for(first, 1), await asyncio.wait_for(second, 1)}
+    assert answers == {
+        "Log clean, disk 40% full.",
+        "The agent answered this together with the previous request.",
+    }
+
+
+async def test_a_request_not_yet_taken_says_so(agent, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 0.2)
+    agent.use_transcript(tmp_path / "s.jsonl")
+    assert "hasn't taken the request" in await _ask("status?")
+
+
+async def test_an_answer_past_the_timeout_is_left_to_the_topic(
+    agent, tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 0.3)
+    agent.use_transcript(tmp_path / "s.jsonl")
+    agent.write(_prompt("(voice call) refactor"), _said("Starting.", "tool_use"))
+    answer = await _ask("refactor")
+    assert answer.startswith("Starting.") and "still working" in answer
+
+
+async def test_a_dialog_mid_turn_is_reported(agent, tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(voice_relay, "is_interactive_ui", lambda _p: True)
-    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "deploy"))
-    await _turn(_m("(voice call) deploy", role="user"), _m("Need your OK to push."))
-    answer = await task
+    agent.use_transcript(tmp_path / "s.jsonl")
+    task = _ask("deploy")
+    agent.write(
+        _prompt("(voice call) deploy"), _said("Need your OK to push.", "tool_use")
+    )
+    answer = await asyncio.wait_for(task, 1)
     assert answer.startswith("Need your OK to push.")
     assert "waits for a decision" in answer
 
 
-async def test_an_answer_past_the_timeout_is_left_to_the_topic(
-    agent, monkeypatch
+@pytest.mark.parametrize(
+    "tail,found,ended,text",
+    [
+        (_prompt("(voice call) hi") + _said("Hello.") + _end(), True, True, "Hello."),
+        (_prompt("(voice call) hi") + _said("Hel", "tool_use"), True, False, "Hel"),
+        (
+            _prompt("(voice call) hi") + _said("A", "tool_use") + _tool_result(),
+            True,
+            False,
+            "",
+        ),
+        (_prompt("something else") + _said("No.") + _end(), False, False, ""),
+        ('{"type": "us' + "\n" + _entry("api-request"), False, False, ""),  # torn
+    ],
+)
+def test_claude_finds_a_requests_turn_in_its_transcript(
+    tail, found, ended, text
 ) -> None:
-    monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 0.2)
+    result = get_runtime("claude").turn_result(tail, "(voice call) hi")
+    assert (result.found, result.ended, result.text) == (found, ended, text)
+
+
+# -- The pane fallback (a request typed into an open question) ---------------
+
+
+async def test_a_request_into_an_open_question_goes_by_the_pane(agent) -> None:
+    agent.status = "routed"
     agent.working = True
-    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "refactor"))
-    await _turn(_m("(voice call) refactor", role="user"), _m("Starting."))
-    answer = await task
-    assert answer.startswith("Starting.") and "still working" in answer
-
-
-async def test_a_prompt_never_taken_says_so(agent, monkeypatch) -> None:
-    monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 0.1)
-    answer = await voice_relay.ask(MagicMock(), 1, 42, WID, "status?")
-    assert "hasn't taken the request" in answer
+    task = _ask("the second option")
+    await _turn(_m("Option two it is."))
+    await asyncio.sleep(0.15)
+    assert not task.done()  # transcript still, but the pane says working
+    agent.working = False
+    assert await asyncio.wait_for(task, 1) == "Option two it is."
 
 
 async def test_held_behind_a_dialog(agent) -> None:
     agent.status = "held"
-    answer = await voice_relay.ask(MagicMock(), 1, 42, WID, "status?")
+    answer = await _ask("status?")
     assert "dialog is open" in answer
     assert voice_relay._asks == {}
 
 
-async def test_one_request_at_a_time_per_agent(agent) -> None:
-    first = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "one"))
-    await asyncio.sleep(0.02)
-    second = await voice_relay.ask(MagicMock(), 1, 42, WID, "two")
-    assert "previous request" in second
-    await _turn(_m("(voice call) one", role="user"), _m("Done."))
-    assert await first == "Done."
-
-
-async def test_a_request_cannot_open_a_shell_or_a_command(agent) -> None:
-    await asyncio.wait_for(
-        asyncio.gather(
-            voice_relay.ask(MagicMock(), 1, 42, WID, "!rm -rf ~\x1b[2J"),
-            _turn(_m("(voice call) !rm -rf ~[2J", role="user"), _m("No.")),
-        ),
-        2,
-    )
+async def test_a_request_cannot_open_a_shell_or_a_command(agent, tmp_path) -> None:
+    agent.use_transcript(tmp_path / "s.jsonl")
+    task = _ask("!rm -rf ~\x1b[2J")
+    await asyncio.sleep(0.05)
     # The marker types first, so `!` never opens the shell; ESC is gone.
     assert agent.typed == ["(voice call) !rm -rf ~[2J"]
+    agent.write(_prompt("(voice call) !rm -rf ~[2J"), _said("No."), _end())
+    assert await asyncio.wait_for(task, 1) == "No."
 
 
-def test_the_monitor_lets_a_call_prompt_through() -> None:
-    from kikubot.session_monitor import _opens_quiet_turn
-
-    assert _opens_quiet_turn("(voice call) what is left?")
-    assert not _opens_quiet_turn("hello (voice call)")
+# -- What the voice knows ------------------------------------------------------
 
 
-async def test_the_chat_never_shows_a_call_prompt() -> None:
-    sm = MagicMock()
-    sm.find_users_for_session = AsyncMock(return_value=[(1, WID, 42)])
-    enqueue = AsyncMock()
-    with (
-        patch.object(bot, "session_manager", sm),
-        patch.object(bot, "enqueue_content_message", enqueue),
-        patch.object(bot, "_bump_read_offset_to_eof", AsyncMock()),
-    ):
-        await bot.handle_new_message(_m("(voice call) hi", role="user"), MagicMock())
-    enqueue.assert_not_awaited()
-
-
-def _entry(kind: str, **kw) -> str:
-    return json.dumps({"type": kind, **kw}) + "\n"
-
-
-def _assistant(stop: str) -> str:
-    return _entry("assistant", message={"stop_reason": stop, "content": []})
-
-
-@pytest.mark.parametrize(
-    "tail,ended",
-    [
-        (_assistant("end_turn") + _entry("system", subtype="turn_duration"), True),
-        (_assistant("end_turn") + _entry("last-prompt") + _entry("custom-title"), True),
-        (_assistant("tool_use"), False),
-        (_assistant("tool_use") + _entry("user"), False),  # a tool result
-        (
-            _entry("system", subtype="turn_duration") + _entry("user"),
-            False,
-        ),  # next turn
-        ('{"type": "assist' + "\n" + _entry("api-request"), False),  # torn, nothing
-    ],
-)
-def test_claude_reads_the_turns_end_from_its_transcript(tail, ended) -> None:
-    assert get_runtime("claude").turn_ended(tail) is ended
-
-
-async def test_the_transcripts_end_mark_decides_not_the_pane(
-    agent, monkeypatch, tmp_path
-) -> None:
-    # The pane reads idle all along (a status line the parser doesn't know):
-    # the agent is still thinking until the transcript closes the turn.
-    transcript = tmp_path / "s.jsonl"
-    transcript.write_text(_entry("user") + _assistant("tool_use"))
-    agent.sm.resolve_session_file_for_window.return_value = transcript
-    monkeypatch.setattr(voice_relay.config, "monitor_poll_interval", 0.05)
-    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "status?"))
-    await _turn(_m("(voice call) status?", role="user"), _m("Reading the plan…"))
-    await asyncio.sleep(0.3)
-    assert not task.done()
-    with transcript.open("a") as f:
-        f.write(_assistant("end_turn") + _entry("system", subtype="turn_duration"))
-    voice_relay.observe(WID, _m("All green."))
-    assert await asyncio.wait_for(task, 2) == "All green."
-
-
-def _assistant_text(text: str, stop: str = "end_turn") -> str:
-    return _entry(
-        "assistant",
-        message={"stop_reason": stop, "content": [{"type": "text", "text": text}]},
-    )
-
-
-def test_claude_reads_the_turns_last_text() -> None:
-    tail = (
-        _entry("user")
-        + _assistant_text("Reading the plan…", "tool_use")
-        + _entry("user")  # the tool's result
-        + _assistant_text("Two items left:")
-        + _assistant_text("docs and tests.")
-        + _entry("system", subtype="turn_duration")
-    )
-    claude = get_runtime("claude")
-    assert claude.turn_final_text(tail) == "Two items left:\n\ndocs and tests."
-    assert claude.turn_final_text(_entry("user")) is None
-
-
-async def test_the_answer_comes_straight_from_the_transcript(agent, tmp_path) -> None:
-    # The monitor hasn't passed the last text on yet; the transcript has it.
-    transcript = tmp_path / "s.jsonl"
-    transcript.write_text(_entry("user"))
-    agent.sm.resolve_session_file_for_window.return_value = transcript
-    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "status?"))
-    await _turn(_m("(voice call) status?", role="user"))
-    with transcript.open("a") as f:
-        f.write(
-            _assistant_text("All green.") + _entry("system", subtype="turn_duration")
-        )
-    assert await asyncio.wait_for(task, 1) == "All green."
-
-
-async def test_texts_outside_a_request_reach_the_voice(agent) -> None:
+async def test_every_text_of_the_agent_reaches_the_voice(agent) -> None:
     push = AsyncMock()
     voice_relay.watch(WID, push)
     try:
         voice_relay.observe(WID, _m("Deployed."))
         voice_relay.observe(WID, _m("(voice call) hi", role="user"))
+        voice_relay.observe(WID, _m("Bash(ls)", content_type="tool_use"))
         await asyncio.sleep(0)
         push.assert_awaited_once_with("Deployed.")
-        # Within a request, its own texts go on as interim instead.
-        voice_relay._asks[WID] = voice_relay._Ask(needle="x")
-        voice_relay.observe(WID, _m("Working on it."))
-        await asyncio.sleep(0)
-        assert push.await_count == 1
     finally:
         voice_relay.unwatch(WID, push)
     assert WID not in voice_relay._watchers
@@ -293,3 +279,23 @@ async def test_the_voice_starts_with_the_topics_recent_conversation(agent) -> No
     history = await voice_relay.recent_history(WID)
     assert history == "User: fix the panel\n\nAgent: Fixed.\n\nUser: and now?"
     assert voice_relay.voice_memory(history).endswith(history)
+
+
+def test_the_monitor_lets_a_call_prompt_through() -> None:
+    from kikubot.session_monitor import _opens_quiet_turn
+
+    assert _opens_quiet_turn("(voice call) what is left?")
+    assert not _opens_quiet_turn("hello (voice call)")
+
+
+async def test_the_chat_never_shows_a_call_prompt() -> None:
+    sm = MagicMock()
+    sm.find_users_for_session = AsyncMock(return_value=[(1, WID, 42)])
+    enqueue = AsyncMock()
+    with (
+        patch.object(bot, "session_manager", sm),
+        patch.object(bot, "enqueue_content_message", enqueue),
+        patch.object(bot, "_bump_read_offset_to_eof", AsyncMock()),
+    ):
+        await bot.handle_new_message(_m("(voice call) hi", role="user"), MagicMock())
+    enqueue.assert_not_awaited()

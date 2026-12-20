@@ -189,10 +189,8 @@ async def _start(
                 f"the folder {state.cwd}" if state and state.cwd else "its container"
             )
 
-            async def ask(text: str, progress: codex_voice.Progress) -> str:
-                return await voice_relay.ask(
-                    bot, user_id, thread_id, binding, text, progress=progress
-                )
+            async def ask(text: str) -> str:
+                return await voice_relay.ask(bot, user_id, thread_id, binding, text)
 
             sdp = await codex_voice.start_relay_call(
                 binary,

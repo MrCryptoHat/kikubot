@@ -245,9 +245,8 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     r["on_down"](push)
     assert "@6" not in voice_call.voice_relay._watchers
     # The relay's requests reach this topic's own agent.
-    progress = AsyncMock()
-    assert await r["ask"]("status?", progress) == "all green"
-    ask.assert_awaited_once_with(bot, OWNER, 43, "@6", "status?", progress=progress)
+    assert await r["ask"]("status?") == "all green"
+    ask.assert_awaited_once_with(bot, OWNER, 43, "@6", "status?")
 
 
 async def test_a_relay_needs_codex_installed(env, monkeypatch) -> None:

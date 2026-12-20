@@ -13,9 +13,11 @@ for a Claude Code topic.
   part of the call.
 - **A Claude Code topic**: the call runs on a relay, a hidden Codex session
   the bot starts for the call. Its one tool, «ask the agent», comes back to
-  the bot. The bot types each request into the agent as a message, posts it
-  silently in the topic (🎙), waits for the agent's turn to end and gives its
-  last text back to the voice. Interim texts reach the voice as they come, so
+  the bot. The bot types each request into the agent at once, as a message
+  (an agent at work queues it, so a second request needn't wait for the
+  first), posts it silently in the topic (🎙), and gives back the text the
+  turn that took it ended with, found in the transcript by that request.
+  Requests the agent took together share one answer. Interim texts reach the voice as they come, so
   it can say what the agent is doing. The voice starts the call knowing the
   topic's recent conversation (up to 10,000 characters) and gets every text
   the agent writes during the call, so it answers what that already settles

@@ -89,6 +89,36 @@ from .utils import is_valid_session_id, same_dir as _same_dir
 
 logger = logging.getLogger(__name__)
 
+
+@dataclass(frozen=True)
+class TurnResult:
+    """Where a prompt's turn stands in the transcript (``turn_result``)."""
+
+    found: bool  # the prompt is in the transcript: the agent took it
+    ended: bool
+    text: str  # the turn's last text so far; its answer once ended
+
+
+def _text_blocks(content: object) -> list[str]:
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    return [
+        str(b["text"]).strip()
+        for b in (content if isinstance(content, list) else [])
+        if isinstance(b, dict)
+        and b.get("type") == "text"
+        and str(b.get("text") or "").strip()
+    ]
+
+
+def _prompt_text(entry: dict) -> str:
+    """A `user` entry's typed text (not a tool result)."""
+    message = entry.get("message")
+    return " ".join(
+        _text_blocks(message.get("content") if isinstance(message, dict) else None)
+    )
+
+
 CLAUDE_RUNTIME = "claude"
 # Slash commands that take Claude Code off its terminal: quit, log out,
 # detach to a background session (/background, alias /bg), restart in place.
@@ -783,22 +813,15 @@ class AgentRuntime(abc.ABC):
         """
         return is_claude_working(pane_text)
 
-    def turn_ended(self, transcript_tail: str) -> bool | None:
-        """From the end of a session's transcript: has its latest turn ended?
+    def turn_result(self, transcript_tail: str, request: str) -> TurnResult | None:
+        """Where the turn that took ``request`` stands, read from the transcript.
 
-        ``None``: this runtime's transcript doesn't say, so the caller goes by
-        the pane (``is_working``). A voice call waits on it
-        (handlers/voice_relay.py). The pane alone misread a thinking agent as
-        done whenever the status line took a form the parser didn't know.
-        """
-        return None
-
-    def turn_final_text(self, transcript_tail: str) -> str | None:
-        """The text the latest turn ended with, read from the transcript.
-
-        ``None``: not known here; the caller takes the last text the monitor
-        delivered. Read straight from the file, a voice call needn't wait a
-        monitor poll for it.
+        ``request`` is a prompt's text, whitespace squashed; the turn is the one
+        whose prompt holds it (queued prompts may be joined into one). ``None``:
+        this runtime's transcript doesn't say, so the caller goes by the pane.
+        A voice call waits on it (handlers/voice_relay.py): the pane alone
+        misread a thinking agent as done whenever the status line took a form
+        the parser didn't know.
         """
         return None
 
@@ -845,58 +868,44 @@ class ClaudeRuntime(AgentRuntime):
     diff_boundary_re = re.compile(r"^[●⏺]")
     voice_relay = True
 
-    def turn_ended(self, transcript_tail: str) -> bool | None:
-        # Claude Code closes a turn with a `system`/`turn_duration` entry; its
-        # last assistant entry carries stop_reason `end_turn` (a tool call
-        # carries `tool_use`, and a tool result is a `user` entry). Bookkeeping
-        # entries (titles, snapshots, api-request…) say nothing either way.
-        for line in reversed(transcript_tail.splitlines()):
+    def turn_result(self, transcript_tail: str, request: str) -> TurnResult | None:
+        # Claude Code closes a turn with a `system`/`turn_duration` entry, and
+        # its last assistant entry carries stop_reason `end_turn` (a tool call
+        # carries `tool_use`; a tool result is a `user` entry). The answer is
+        # the text after the turn's last `user` entry, each block of a message
+        # its own entry. A prompt sent while the agent works joins the turn
+        # running then («Enter to send them now») or the next one.
+        entries = []
+        for line in transcript_tail.splitlines():
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue  # the cut first line, or a torn write
-            if not isinstance(entry, dict):
-                continue
-            kind = entry.get("type")
-            if kind == "system" and entry.get("subtype") == "turn_duration":
-                return True
-            if kind == "user":
-                return False
-            if kind == "assistant":
-                message = entry.get("message")
-                stop = message.get("stop_reason") if isinstance(message, dict) else None
-                return stop == "end_turn"
-        return False
-
-    def turn_final_text(self, transcript_tail: str) -> str | None:
-        # The text blocks after the turn's last `user` entry (its prompt or a
-        # tool result). Claude Code writes each block of a message as its own
-        # entry, so the reply's text may span several.
-        texts: list[str] = []
-        for line in reversed(transcript_tail.splitlines()):
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(entry, dict):
-                continue
-            kind = entry.get("type")
-            if kind == "user":
+            if isinstance(entry, dict):
+                entries.append(entry)
+        start = None
+        for i in range(len(entries) - 1, -1, -1):
+            e = entries[i]
+            if e.get("type") == "user" and request in " ".join(_prompt_text(e).split()):
+                start = i
                 break
-            if kind != "assistant":
-                continue
-            message = entry.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
-            if isinstance(content, str):
-                content = [{"type": "text", "text": content}]
-            for block in reversed(content if isinstance(content, list) else []):
-                if (
-                    isinstance(block, dict)
-                    and block.get("type") == "text"
-                    and str(block.get("text") or "").strip()
-                ):
-                    texts.append(str(block["text"]).strip())
-        return "\n\n".join(reversed(texts)) or None
+        if start is None:
+            return TurnResult(found=False, ended=False, text="")
+        texts: list[str] = []
+        ended = False
+        for e in entries[start + 1 :]:
+            kind = e.get("type")
+            if kind == "system" and e.get("subtype") == "turn_duration":
+                ended = True
+                break
+            if kind == "user":
+                texts = []  # a tool result: what came before it was interim
+            elif kind == "assistant":
+                message = e.get("message") if isinstance(e.get("message"), dict) else {}
+                texts += _text_blocks(message.get("content"))
+                if message.get("stop_reason") == "end_turn":
+                    ended = True  # a turn_duration follows, if any
+        return TurnResult(found=True, ended=ended, text="\n\n".join(texts))
 
     # Claude Code offers the full panel — this is the historical baseline.
     panel_actions = frozenset(

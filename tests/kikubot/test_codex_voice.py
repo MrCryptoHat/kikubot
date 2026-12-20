@@ -261,12 +261,13 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
     d = relay
     asked: list[str] = []
 
-    async def ask(text, progress):
+    feeds: list[tuple[str, object]] = []
+
+    async def ask(text):
         asked.append(text)
-        await progress("reading the plan")
+        await feeds[0][1]("reading the plan")  # the call's feed to its voice
         return "two items left"
 
-    feeds: list[tuple[str, object]] = []
     sdp = await _start_relay(
         ask,
         memory="User: hi",

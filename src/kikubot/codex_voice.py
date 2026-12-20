@@ -293,7 +293,7 @@ async def start_relay_call(
     cwd: str,
     instructions: str,
     note: str,
-    ask: Callable[[str, Progress], Awaitable[str]],
+    ask: Callable[[str], Awaitable[str]],
     model: str = "",
     memory: str = "",
     on_up: Callable[[Progress], None] | None = None,
@@ -301,14 +301,15 @@ async def start_relay_call(
 ) -> str:
     """Start a call on a fresh relay thread; return the answer SDP.
 
-    Every request the voice hands over reaches ``ask`` (the user's words) and
-    its return goes back to the voice. What ``ask`` passes to its ``Progress``
-    meanwhile reaches the voice as context: it can tell the user what the
-    agent is doing, though it doesn't speak up by itself. ``memory`` follows
+    Every request the voice hands over reaches ``ask`` (the user's words), each
+    in its own task, and its return goes back to the voice. What the
+    ``Progress`` handed to ``on_up`` passes on reaches the voice as context: it
+    can tell the user what the agent is doing, though it doesn't speak up by
+    itself. ``memory`` follows
     ``note`` among the voice's opening items, in place of Codex's own startup
     context: a relay thread has no history of its own, so that context was
     other sessions' recent work, and the voice answered from it. ``on_up``
-    gets the same feed once the call is up and ``on_down`` when it ends. The connection stays open in the
+    gets that feed once the call is up and ``on_down`` when it ends. The connection stays open in the
     background until the call closes. ``cwd`` is the relay's own (empty)
     folder, ``instructions`` its developer instructions. Raises
     ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
@@ -475,7 +476,7 @@ async def _relay(
     cwd: str,
     instructions: str,
     notes: list[str],
-    ask: Callable[[str, Progress], Awaitable[str]],
+    ask: Callable[[str], Awaitable[str]],
     model: str,
     on_up: Callable[[Progress], None] | None,
     on_down: Callable[[Progress], None] | None,
@@ -508,7 +509,7 @@ async def _relay(
         text = str(args.get("text") or "").strip() if isinstance(args, dict) else ""
         if not text:
             return _text_result("Nothing was asked.", False)
-        return _text_result(await ask(text, progress), True)
+        return _text_result(await ask(text), True)
 
     srv = _AppServer(codex_bin, serve)
     handed_over = False

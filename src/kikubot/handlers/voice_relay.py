@@ -2,27 +2,26 @@
 
 A Claude Code session can't take a call itself, so a call from its topic runs
 on a Codex relay thread (``codex_voice.start_relay_call``). The relay hands
-each request to :func:`ask`, which types it into the agent's pane through the
-normal delivery path, marked :data:`VOICE_MARKER`, and waits for the turn it
-starts. Each text the agent writes on the way reaches the voice as context
-at once (it can say what the agent is doing if asked); the turn's last text
-is the answer. All of them reach the topic as usual. The request itself is
-posted silently in the topic, so the topic keeps the whole conversation: the
-marked prompt is never shown there.
+each request to :func:`ask`, which types it into the agent's pane at once
+through the normal delivery path, marked :data:`VOICE_MARKER`: an agent at
+work queues it as it does any message, and a second request needn't wait
+for the first. The request is also posted silently in the topic, so the
+topic keeps the whole conversation; the marked prompt is never shown there.
 
-The voice starts the call knowing the topic's recent conversation
-(:func:`recent_history`) and gets each text the agent writes during the call
-(:func:`watch`), so it answers what that already settles by itself and only
-the rest waits on the agent.
+Each request's answer is found in the transcript by its own prompt
+(``AgentRuntime.turn_result``): the text the turn that took it ended with.
+Queued prompts may be joined into one turn; then they share one answer, and
+a request whose answer already went out says so. Every text the agent writes
+during the call reaches the voice as context (:func:`watch`), and the voice
+starts the call knowing the topic's recent conversation
+(:func:`recent_history`), so it answers what that already settles by itself.
 
-Turn start is the marked prompt reaching the transcript (it may wait behind a
-running turn). Turn end is the runtime's own mark in the transcript
-(``AgentRuntime.turn_ended``), read after the transcript has been still for
-:data:`SETTLE_SEC`; only a runtime whose transcript has none falls back to
-an idle pane. The pane alone was wrong: while the agent thought, a status
-line the parser didn't know read as idle, the call got «no answer» 8 s in,
-and the voice made one up. An answer that takes longer than
-:data:`ASK_TIMEOUT_SEC` is left to the topic.
+The turn's end is the runtime's own mark in the transcript, never the pane
+alone: while the agent thought, a status line the parser didn't know read as
+idle, the call got «no answer» 8 s in, and the voice made one up. Only a
+request typed into an open question (no prompt of its own) and a runtime
+without marks go by the pane and the monitor's texts. An answer that takes
+longer than :data:`ASK_TIMEOUT_SEC` is left to the topic.
 """
 
 from __future__ import annotations
@@ -36,14 +35,13 @@ from typing import TYPE_CHECKING
 
 from ..codex_voice import Progress
 from ..i18n import tr
-from ..config import config
-from .quiet_turn import QUIET_TURN_MARKER
 from ..inject.core import sanitize_inject_text
-from ..runtimes import get_runtime
+from ..runtimes import TurnResult, get_runtime
 from ..session import session_manager
 from ..terminal_parser import is_interactive_ui
 from .delivery import deliver_user_text
 from .message_sender import safe_send
+from .quiet_turn import QUIET_TURN_MARKER
 
 if TYPE_CHECKING:
     from telegram import Bot
@@ -61,12 +59,15 @@ POLL_SEC = 0.5
 # The voice retells, it doesn't read out: past this only the start goes on.
 MAX_ANSWER_CHARS = 6000
 _NEEDLE_CHARS = 80
-# How much of the transcript's end is read for the turn's end mark: one
+# How much of the transcript's end is searched for a request's turn: one
 # entry with a big tool result can be most of it.
 _TAIL_BYTES = 1024 * 1024
 # The topic's recent conversation the voice starts with. Codex caps a call's
 # opening items at about 8k tokens, the note included.
 HISTORY_CHARS = 10000
+# A request answered by a turn that already answered another one within this
+# says so instead of sending the voice the same text again.
+_SHARED_ANSWER_SEC = 300.0
 _HISTORY_MESSAGE_CHARS = 1500
 _HISTORY_TAIL_BYTES = 2 * 1024 * 1024
 
@@ -74,14 +75,17 @@ _HISTORY_TAIL_BYTES = 2 * 1024 * 1024
 @dataclass
 class _Ask:
     needle: str  # the request as it shows in the transcript, squashed
+    # For the pane fallback only: the monitor's events since the prompt.
     last_event: float = field(default_factory=time.monotonic)
     started: bool = False
     texts: list[str] = field(default_factory=list)
 
 
-# binding -> the request in flight there (one at a time per agent).
-_asks: dict[str, _Ask] = {}
-# binding -> the voice of a call on it, for the agent's texts outside a request.
+# binding -> the requests in flight there, oldest first.
+_asks: dict[str, list[_Ask]] = {}
+# binding -> the last answer sent to the voice, and when.
+_answered: dict[str, tuple[str, float]] = {}
+# binding -> the voice of a call on it, for every text the agent writes.
 _watchers: dict[str, Progress] = {}
 _pushes: set[asyncio.Future[None]] = set()
 
@@ -106,8 +110,8 @@ def is_voice_prompt(text: str) -> bool:
 
 def observe(wid: str, msg: "NewMessage") -> bool:
     """Feed one transcript event of ``wid``. True: a call's prompt, not shown."""
-    ask = _asks.get(wid)
-    if ask is not None:
+    text = msg.text.strip()
+    for ask in _asks.get(wid, ()):
         ask.last_event = time.monotonic()
         if msg.role == "user" and ask.needle in _squash(msg.text):
             ask.started = True
@@ -116,18 +120,17 @@ def observe(wid: str, msg: "NewMessage") -> bool:
             ask.started
             and msg.role == "assistant"
             and msg.content_type == "text"
-            and msg.text.strip()
+            and text
         ):
-            ask.texts.append(msg.text.strip())
+            ask.texts.append(text)
     push = _watchers.get(wid)
     if (
         push is not None
-        and ask is None  # within a request its own texts go on as interim
         and msg.role == "assistant"
         and msg.content_type == "text"
-        and msg.text.strip()
+        and text
     ):
-        task = asyncio.ensure_future(push(msg.text.strip()[:MAX_ANSWER_CHARS]))
+        task = asyncio.ensure_future(push(text[:MAX_ANSWER_CHARS]))
         _pushes.add(task)
         task.add_done_callback(_pushes.discard)
     return msg.role == "user" and is_voice_prompt(msg.text)
@@ -208,13 +211,16 @@ def voice_memory(history: str) -> str:
     )
 
 
-def _answer(ask: _Ask, tail: str) -> str:
-    # The earlier texts went to the voice as they came; the last one answers.
-    text = ask.texts[-1] if ask.texts else ""
+def _answer(wid: str, text: str, tail: str = "") -> str:
     if len(text) > MAX_ANSWER_CHARS:  # an answer leads with its point
         text = text[:MAX_ANSWER_CHARS] + "…"
     if not text:
         text = "The agent wrote no answer."
+    elif not tail:
+        last, when = _answered.get(wid, ("", 0.0))
+        if text == last and time.monotonic() - when < _SHARED_ANSWER_SEC:
+            return "The agent answered this together with the previous request."
+        _answered[wid] = (text, time.monotonic())
     return f"{text}\n\n({tail})" if tail else text
 
 
@@ -226,93 +232,83 @@ def _read_tail(path: Path) -> tuple[int, str]:
         return size, f.read().decode("utf-8", errors="replace")
 
 
-async def _turn_ended(
-    wid: str, seen: dict[Path, tuple[int, bool | None, str | None]]
-) -> tuple[bool | None, str | None]:
-    """The runtime's end-of-turn mark in the transcript, and the text the turn
-    ended with; ``(None, None)``: no mark to go by.
+async def _turn_result(
+    wid: str, needle: str, seen: dict[Path, tuple[int, TurnResult | None]]
+) -> TurnResult | None:
+    """Where the request's turn stands; ``None``: the transcript doesn't say.
 
     Read again only once the file has grown (``seen`` holds the last size and
-    verdict per file): a long turn is polled every half second.
+    result per file): a long turn is polled every half second.
     """
     rt = get_runtime(session_manager.window_runtime(wid))
     path = session_manager.resolve_session_file_for_window(wid)
     if path is None:
-        return None, None
+        return None
     try:
         size = path.stat().st_size
         if path in seen and seen[path][0] == size:
-            return seen[path][1], seen[path][2]
+            return seen[path][1]
         size, tail = await asyncio.to_thread(_read_tail, path)
     except OSError:
-        return None, None
-    verdict = rt.turn_ended(tail)
-    final = rt.turn_final_text(tail) if verdict else None
-    seen[path] = (size, verdict, final)
-    return verdict, final
+        return None
+    result = rt.turn_result(tail, needle)
+    seen[path] = (size, result)
+    return result
 
 
-async def _wait_turn(wid: str, ask: _Ask, progress: Progress | None) -> str:
+async def _by_pane(wid: str, ask: _Ask) -> str | None:
+    """The fallback's verdict: the answer once the pane is idle, else None."""
+    if not ask.started or time.monotonic() - ask.last_event < SETTLE_SEC:
+        return None
+    pane = await session_manager.capture_pane(wid)
+    if pane and is_interactive_ui(pane):
+        return _answer(wid, ask.texts[-1] if ask.texts else "", _DIALOG)
+    if session_manager.is_agent_working(wid, pane):
+        return None
+    return _answer(wid, ask.texts[-1] if ask.texts else "")
+
+
+_DIALOG = "The agent now waits for a decision in its topic."
+
+
+async def _wait(wid: str, ask: _Ask, *, by_pane: bool) -> str:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + ASK_TIMEOUT_SEC
-    passed = 0  # texts already passed on as interim
-    ended_at: float | None = None  # when the transcript first showed the end
-    seen: dict[Path, tuple[int, bool | None, str | None]] = {}
+    seen: dict[Path, tuple[int, TurnResult | None]] = {}
+    result: TurnResult | None = None
     while loop.time() < deadline:
         await asyncio.sleep(POLL_SEC)
-        if progress is not None:
-            while passed < len(ask.texts) - 1:  # the last may still be the answer
-                await progress(ask.texts[passed])
-                passed += 1
-        if not ask.started:
+        result = None if by_pane else await _turn_result(wid, ask.needle, seen)
+        if result is None:
+            verdict = await _by_pane(wid, ask)
+            if verdict is not None:
+                return verdict
             continue
-        settled = time.monotonic() - ask.last_event >= SETTLE_SEC
-        pane = await session_manager.capture_pane(wid) if settled else None
-        if pane and is_interactive_ui(pane):
-            return _answer(ask, "The agent now waits for a decision in its topic.")
-        ended, final = await _turn_ended(wid, seen)
-        if ended and final:  # straight from the transcript: no monitor poll
-            ask.texts = [*ask.texts[:passed], final]
-            return _answer(ask, "")
-        if ended is None:  # no mark in this runtime's transcript: the pane
-            if settled and not session_manager.is_agent_working(wid, pane):
-                return _answer(ask, "")
-            continue
-        if not ended:
-            ended_at = None
-            continue
-        # The end mark is written with the last text; the monitor reads the
-        # file on its own schedule, so give it one poll to pass that text on.
-        now = time.monotonic()
-        if ended_at is None:
-            ended_at = now
-        if now - ended_at >= config.monitor_poll_interval + 0.5:
-            return _answer(ask, "")
-    if not ask.started:
+        if result.ended:
+            return _answer(wid, result.text)
+        # A dialog mid-turn (a permission prompt) holds the turn open.
+        if result.found and time.monotonic() - ask.last_event >= SETTLE_SEC:
+            pane = await session_manager.capture_pane(wid)
+            if pane and is_interactive_ui(pane):
+                return _answer(wid, result.text, _DIALOG)
+    if not (result.found if result is not None else ask.started):
         return (
             "The agent hasn't taken the request yet: it is busy with something"
             " else. Its answer will come in its topic."
         )
-    return _answer(ask, "The agent is still working; the rest will come in its topic.")
+    text = result.text if result is not None else (ask.texts[-1] if ask.texts else "")
+    return _answer(
+        wid, text, "The agent is still working; the rest will come in its topic."
+    )
 
 
-async def ask(
-    bot: "Bot",
-    user_id: int,
-    thread_id: int,
-    wid: str,
-    request: str,
-    *,
-    progress: Progress | None = None,
-) -> str:
+async def ask(bot: "Bot", user_id: int, thread_id: int, wid: str, request: str) -> str:
     """Pass one request from the call to the agent; return what it answered."""
     request = sanitize_inject_text(request).strip()
     if not request:
         return "Nothing was asked."
-    if wid in _asks:
-        return "The agent is still on the previous request; ask again once it answers."
     entry = _Ask(needle=_squash(request)[:_NEEDLE_CHARS])
-    _asks[wid] = entry
+    _asks.setdefault(wid, []).append(entry)
     try:
         await safe_send(
             bot,
@@ -335,7 +331,7 @@ async def ask(
         elif status != "sent":
             return f"The request didn't reach the agent ({status}: {detail})."
         t0 = time.monotonic()
-        answer = await _wait_turn(wid, entry, progress)
+        answer = await _wait(wid, entry, by_pane=status == "routed")
         logger.info(
             "voice: answer from %s after %.1f s: %d chars",
             wid,
@@ -344,4 +340,8 @@ async def ask(
         )
         return answer
     finally:
-        _asks.pop(wid, None)
+        asks = _asks.get(wid, [])
+        if entry in asks:
+            asks.remove(entry)
+        if not asks:
+            _asks.pop(wid, None)
