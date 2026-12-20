@@ -66,9 +66,13 @@ ASK_TOOL = "ask_agent"
 _ASK_TOOL_SPEC = {
     "type": "function",
     "name": ASK_TOOL,
+    # Codex calls it from generated JavaScript, where the result is a plain
+    # string. A relay that took it for an object (`r.content`) printed
+    # nothing, and the voice heard an empty answer.
     "description": (
-        "Ask the user's agent. Pass the user's request in their own words; "
-        "returns the agent's answer, or what keeps it from answering."
+        "Ask the user's agent. Pass the user's request in their own words. "
+        "Returns a plain string: the agent's answer, or what keeps it from "
+        "answering. Print it whole as it is, e.g. text(r)."
     ),
     "inputSchema": {
         "type": "object",

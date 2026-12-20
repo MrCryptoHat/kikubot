@@ -105,8 +105,8 @@ def relay_instructions(agent: str) -> str:
         " request, call ask_agent once with what the user asks now, in their own"
         " words. Leave out the call's transcript and the voice's own lines; add"
         " a few words from earlier only when the request makes no sense without"
-        " them. Then reply with exactly the text ask_agent returned, never an"
-        " empty reply. Never use any other tool, never read files or run"
+        " them. ask_agent returns a plain string, not an object: print all of it"
+        " with text(r), then reply with exactly that text, never an empty reply. Never use any other tool, never read files or run"
         " commands, and never answer by yourself: only the agent knows the"
         " user's work."
     )
@@ -250,6 +250,14 @@ async def ask(
             entry.started = True
         elif status != "sent":
             return f"The request didn't reach the agent ({status}: {detail})."
-        return await _wait_turn(wid, entry, progress)
+        t0 = time.monotonic()
+        answer = await _wait_turn(wid, entry, progress)
+        logger.info(
+            "voice: answer from %s after %.1f s: %d chars",
+            wid,
+            time.monotonic() - t0,
+            len(answer),
+        )
+        return answer
     finally:
         _asks.pop(wid, None)
