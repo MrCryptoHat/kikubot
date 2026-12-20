@@ -300,6 +300,7 @@ async def start_call(
     offer_sdp: str,
     thread_id: str | None = None,
     note: str | None = None,
+    start_instructions: str = "",
 ) -> str:
     """Attach a call to the topic's live Codex thread; return the answer SDP.
 
@@ -307,10 +308,13 @@ async def start_call(
     app-server thread id); ``cwd`` finds the thread when that one isn't
     loaded. ``note`` opens the voice model's own history as a developer
     message: Codex gives it the thread's recent turns, not whose voice it is.
-    Raises ``VoiceError`` with ``busy``, ``no_agent``, ``timeout`` or
+    ``start_instructions`` go to the thread's own Codex model as the call
+    starts (``realtimeStartInstructions``). Raises ``VoiceError`` with ``busy``, ``no_agent``, ``timeout`` or
     ``failed``.
     """
-    return await _locked(lambda: _direct(codex_bin, cwd, offer_sdp, thread_id, note))
+    return await _locked(
+        lambda: _direct(codex_bin, cwd, offer_sdp, thread_id, note, start_instructions)
+    )
 
 
 async def start_relay_call(
@@ -399,6 +403,7 @@ async def _attach(
     notes: list[str],
     *,
     startup_context: bool = True,
+    start_instructions: str = "",
 ) -> str:
     """``thread/realtime/start`` on ``target``; the answer SDP Codex sends back.
 
@@ -418,6 +423,8 @@ async def _attach(
         start["initialItems"] = items
     if not startup_context:
         start["includeStartupContext"] = False
+    if start_instructions:
+        start["realtimeStartInstructions"] = start_instructions
     started = False
     try:
         await srv.call("thread/realtime/start", start)
@@ -462,7 +469,12 @@ async def _attach(
 
 
 async def _direct(
-    codex_bin: str, cwd: str, offer_sdp: str, thread_id: str | None, note: str | None
+    codex_bin: str,
+    cwd: str,
+    offer_sdp: str,
+    thread_id: str | None,
+    note: str | None,
+    start_instructions: str,
 ) -> str:
     srv = _AppServer(codex_bin)
     answered = False
@@ -480,7 +492,13 @@ async def _direct(
         thread = _pick_thread(threads, cwd, thread_id)
         if thread is None:
             raise VoiceError("no_agent", f"no live Codex thread in {cwd}")
-        sdp = await _attach(srv, str(thread["id"]), offer_sdp, [note or ""])
+        sdp = await _attach(
+            srv,
+            str(thread["id"]),
+            offer_sdp,
+            [note or ""],
+            start_instructions=start_instructions,
+        )
         answered = True
         return sdp
     except asyncio.CancelledError:  # the overall timeout

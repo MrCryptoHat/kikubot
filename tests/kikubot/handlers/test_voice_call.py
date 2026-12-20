@@ -69,8 +69,9 @@ def env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(get_runtime("codex"), "cli_binary", lambda: "/bin/codex")
     monkeypatch.setattr(voice_call, "_offers", {})
 
-    async def fake_start(binary, cwd, offer, thread_id=None, note=None):
+    async def fake_start(binary, cwd, offer, thread_id=None, note=None, **kw):
         sm.calls.append((binary, cwd, offer, thread_id, note))
+        sm.start_instructions = kw.get("start_instructions")
         return ANSWER
 
     monkeypatch.setattr(codex_voice, "start_call", fake_start)
@@ -145,6 +146,8 @@ async def test_offer_in_pieces_gets_the_answer(env) -> None:
         THREAD_ID,
     )
     assert "«helper»" in note and "«box»" in note and "/w/agent" in note
+    # A Codex session hears it is on a call from the call's start instructions.
+    assert env.start_instructions == voice_call.voice_relay.CALL_HINT
     assert _first(await _ask()) == {"v": 1, "ok": True, "sdp": ANSWER}
 
 
@@ -256,7 +259,11 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     assert "@6" not in voice_call.voice_relay._watchers
     # The relay's requests reach this topic's own agent.
     assert await r["ask"]("status?") == "all green"
-    ask.assert_awaited_once_with(bot, OWNER, 43, "@6", "status?")
+    assert await r["ask"]("and now?") == "all green"
+    # Only the call's first request tells the agent it is on a call.
+    assert ask.await_args_list[0].args == (bot, OWNER, 43, "@6", "status?")
+    assert ask.await_args_list[0].kwargs == {"first": True}
+    assert ask.await_args_list[1].kwargs == {"first": False}
 
 
 async def test_a_relay_needs_codex_installed(env, monkeypatch) -> None:

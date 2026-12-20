@@ -103,10 +103,7 @@ So the contract is small, but strict:
    at in the chat, `(send photo: /workspace/<path>)` shows it inline instead
    (JPEG, PNG or WebP up to 10 MB; Telegram recompresses it). One marker per
    file. A marker inside backticks or a code block is shown, not sent. Naming
-   a path without a marker sends nothing. A request opening with (voice call)
-   is the user speaking on a call: answer it short and speakable. What the voice
-   should know about you goes in /workspace/.kikubot/voice.md (at most 2,000
-   characters), read at the start of each call.' \
+   a path without a marker sends nothing.' \
      '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
    ```
 

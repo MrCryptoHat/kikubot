@@ -25,7 +25,8 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   call's answer the same way. A topic's status JSON says `voice: true` where
   a call goes through. The client can send the user's speech style with the
   offer, and an agent's folder can hold its own voice instructions
-  (`.kikubot/voice.md`). Audio then goes between the phone and OpenAI on
+  (`.kikubot/voice.md`); each call's first request tells the agent about
+  both. Audio then goes between the phone and OpenAI on
   the ChatGPT plan Codex is signed in with —
   [docs/voice-format.md](docs/voice-format.md).
 - **Which agents run, per group, in one query:** the inline query

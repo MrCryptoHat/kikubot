@@ -153,6 +153,13 @@ async def test_another_threads_answer_is_not_ours(daemon) -> None:
     assert await start_call("codex", "/w/a", OFFER, THREAD) == ANSWER
 
 
+async def test_start_instructions_reach_the_threads_codex(daemon) -> None:
+    d = daemon([_note("thread/realtime/sdp", sdp=ANSWER)])
+    await start_call("codex", "/w/a", OFFER, THREAD, start_instructions="on a call")
+    start = next(m for m in d.sent if m.get("method") == "thread/realtime/start")
+    assert start["params"]["realtimeStartInstructions"] == "on a call"
+
+
 async def test_a_note_opens_the_voice_models_history(daemon) -> None:
     d = daemon([_note("thread/realtime/sdp", sdp=ANSWER)])
     await start_call("codex", "/w/a", OFFER, THREAD, note="You are the voice of X.")

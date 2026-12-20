@@ -149,6 +149,12 @@ the client comes after it, since that is about manner and the same for every
 agent. The agent's own `CLAUDE.md` is for its work and doesn't reach the
 voice.
 
+The agent learns about calls from the call itself, not from its standing
+instructions: a Claude Code agent from a hint before the call's first
+request, a Codex session from the call's start instructions. Either says to
+answer short and speakable and where the voice file lives; a new call says it
+again, so it outlives a compaction.
+
 ## Notes for maintainers
 
 The realtime methods are experimental in Codex's protocol. When calls break

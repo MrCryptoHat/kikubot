@@ -241,6 +241,7 @@ async def _start(
                 offer,
                 thread_id=state.session_id or None,
                 note=_with_style(_voice_note(binding, state.cwd), folder_voice, style),
+                start_instructions=voice_relay.CALL_HINT,
             )
         elif route == "relay" and bot is not None:
             binary = get_runtime(CODEX_RUNTIME).cli_binary()
@@ -252,8 +253,14 @@ async def _start(
                 f"the folder {state.cwd}" if state and state.cwd else "its container"
             )
 
+            hinted: list[bool] = []  # the call's first request carries the hint
+
             async def ask(text: str) -> str:
-                return await voice_relay.ask(bot, user_id, thread_id, binding, text)
+                first = not hinted
+                hinted.append(True)
+                return await voice_relay.ask(
+                    bot, user_id, thread_id, binding, text, first=first
+                )
 
             sdp = await codex_voice.start_relay_call(
                 binary,

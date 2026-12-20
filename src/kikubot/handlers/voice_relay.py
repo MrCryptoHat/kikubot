@@ -53,6 +53,19 @@ logger = logging.getLogger(__name__)
 # Opens every prompt a call types, so the agent knows it is spoken to and the
 # monitor lets the prompt through to mark the turn's start.
 VOICE_MARKER = "(voice call)"
+# What an agent needs to know about calls, sent with each call's first
+# request only: in the agent's standing instructions it cost every session
+# context, and a call's first prompt is where it is needed (a new call
+# repeats it, so it outlives a compaction). A Codex topic's session gets the
+# same through the call's start instructions (handlers/voice_call.py).
+CALL_HINT = (
+    "This is the user speaking on a voice call: a voice model passes their"
+    " requests and retells your answers, so answer short and speakable, the"
+    " point first. What that voice should know about this agent (how to say"
+    " names, its tone, what not to read aloud) goes in .kikubot/voice.md in"
+    " your working folder, up to 2,000 characters: write it there when the"
+    " user asks for voice instructions."
+)
 SETTLE_SEC = 3.0
 ASK_TIMEOUT_SEC = 120.0
 POLL_SEC = 0.5
@@ -157,6 +170,7 @@ async def recent_history(wid: str) -> str:
             continue  # a wake-up the user never saw
         if user and is_voice_prompt(text):
             text = text.lstrip()[len(VOICE_MARKER) :].strip()
+            text = text.removeprefix(CALL_HINT).strip()
         if len(text) > _HISTORY_MESSAGE_CHARS:
             text = text[:_HISTORY_MESSAGE_CHARS] + "…"
         line = f"{'User' if user else 'Agent'}: {text}"
@@ -303,8 +317,19 @@ async def _wait(wid: str, ask: _Ask, *, by_pane: bool) -> str:
     )
 
 
-async def ask(bot: "Bot", user_id: int, thread_id: int, wid: str, request: str) -> str:
-    """Pass one request from the call to the agent; return what it answered."""
+async def ask(
+    bot: "Bot",
+    user_id: int,
+    thread_id: int,
+    wid: str,
+    request: str,
+    *,
+    first: bool = False,
+) -> str:
+    """Pass one request from the call to the agent; return what it answered.
+
+    The call's ``first`` request carries :data:`CALL_HINT`.
+    """
     request = sanitize_inject_text(request).strip()
     if not request:
         return "Nothing was asked."
@@ -319,7 +344,13 @@ async def ask(bot: "Bot", user_id: int, thread_id: int, wid: str, request: str) 
             disable_notification=True,
         )
         status, detail = await deliver_user_text(
-            user_id, thread_id, wid, f"{VOICE_MARKER} {request}", bot=bot
+            user_id,
+            thread_id,
+            wid,
+            f"{VOICE_MARKER} {CALL_HINT}\n\n{request}"
+            if first
+            else f"{VOICE_MARKER} {request}",
+            bot=bot,
         )
         logger.info("voice: request to %s: %s %s", wid, status, detail)
         if status == "held":

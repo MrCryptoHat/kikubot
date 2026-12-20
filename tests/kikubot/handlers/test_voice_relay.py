@@ -299,3 +299,25 @@ async def test_the_chat_never_shows_a_call_prompt() -> None:
     ):
         await bot.handle_new_message(_m("(voice call) hi", role="user"), MagicMock())
     enqueue.assert_not_awaited()
+
+
+async def test_a_calls_first_request_tells_the_agent_about_calls(
+    agent, tmp_path
+) -> None:
+    agent.use_transcript(tmp_path / "s.jsonl")
+    task = asyncio.create_task(
+        voice_relay.ask(MagicMock(), 1, 42, WID, "status?", first=True)
+    )
+    await asyncio.sleep(0.05)
+    [typed] = agent.typed
+    assert typed == f"(voice call) {voice_relay.CALL_HINT}\n\nstatus?"
+    agent.write(_prompt(typed), _said("All green."), _end())
+    assert await asyncio.wait_for(task, 1) == "All green."
+
+
+async def test_the_hint_stays_out_of_the_voices_memory(agent) -> None:
+    hinted = f"(voice call) {voice_relay.CALL_HINT}\n\nstatus?"
+    agent.sm.get_recent_messages = AsyncMock(
+        return_value=([{"role": "user", "text": hinted, "content_type": "text"}], 1)
+    )
+    assert await voice_relay.recent_history(WID) == "User: status?"

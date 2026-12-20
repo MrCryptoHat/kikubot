@@ -86,15 +86,7 @@ path is taken verbatim and must be absolute and readable by the kikubot process.
 - A marker inside backticks or a code block — it is shown as text, not sent.
 - A file deleted before the reply lands (write it somewhere durable, not a \
 temp file you clean up in the same turn).
-- Over 50 MB: that is Telegram's cap on a bot upload.
-
-The user can also call this topic by voice: a voice model speaks for you and \
-retells your answers, and their spoken requests reach you opening with \
-`(voice call)`. Answer those short and speakable, the point first. What that \
-voice should know about this agent (how to say names, its tone, what not to \
-read aloud) lives in `.kikubot/voice.md` in your working folder, at most \
-2,000 characters, read at the start of each call: write it there when the \
-user asks for voice instructions."""
+- Over 50 MB: that is Telegram's cap on a bot upload."""
 
 
 def _kikubot_tmux_session_name() -> str:
