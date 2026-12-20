@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import Callable, Iterable
@@ -184,7 +185,10 @@ class AgentStatus:
     model_running: str | None = None
     context_pct: int | None = None
     context_used: int | None = None
+    # What context_pct counts against: where the session compacts. Claude
+    # Code may compact well before the model's window (context_max).
     context_window: int | None = None
+    context_max: int | None = None
     limits: list[UsageLimit] = field(default_factory=list)
     mode: str | None = None  # permission mode id, when the runtime has modes
     effort: str | None = None
@@ -334,6 +338,7 @@ class AgentStatus:
                 ("pct", self.context_pct),
                 ("used", self.context_used),
                 ("window", self.context_window),
+                ("max", self.context_max),
             )
             if v is not None
         }
@@ -451,7 +456,8 @@ def _limit_meter(lim: UsageLimit) -> dict:
 
 def _context_caption(st: AgentStatus) -> str | None:
     if st.context_used and st.context_window:
-        return tr("astatus.of", used=_k(st.context_used), window=_k(st.context_window))
+        key = "astatus.of_compact" if st.context_max else "astatus.of"
+        return tr(key, used=_k(st.context_used), window=_k(st.context_window))
     if st.context_used:
         return tr("astatus.tokens", used=_k(st.context_used))
     return None
@@ -491,7 +497,7 @@ def _k(tokens: int) -> str:
 def _context_line(st: AgentStatus) -> str | None:
     if st.context_pct is not None and st.context_used and st.context_window:
         return tr(
-            "astatus.context_full",
+            "astatus.context_compact" if st.context_max else "astatus.context_full",
             pct=st.context_pct,
             used=_k(st.context_used),
             window=_k(st.context_window),
@@ -971,6 +977,34 @@ def spends_host_account(binding: str) -> bool:
     return bool(target and target.agent.host_account)
 
 
+# Where Claude Code compacts short of the model's window: its «auto»
+# /autocompact stops a 1M-window model near 400k (verified on 2.1.353).
+_COMPACT_POINTS = (200_000, 400_000)
+
+
+def compact_window(tokens: int, pct: float, window: int | None) -> int | None:
+    """The size the status line's percentage counts against: where it compacts.
+
+    Claude Code reports ``used_percentage`` of its compact threshold while
+    ``context_window_size`` stays the model's window, so «28% of 1M» was really
+    112k of 400k, and pct × window showed 280k. The threshold isn't in the
+    JSON, so it is derived from the tokens and the whole-number percentage:
+    the window itself or a known compact point that fits that percentage,
+    else the estimate rounded to two figures (a coarse one at a few percent).
+    """
+    if pct <= 0:
+        return window
+    estimate = tokens * 100 / pct
+    points = {c for c in _COMPACT_POINTS if not window or c <= window}
+    if window:
+        points.add(window)
+    fits = [c for c in points if abs(100 * tokens / c - pct) <= 1]
+    if fits:
+        return min(fits, key=lambda c: abs(math.log(c / estimate)))
+    step = 10 ** max(len(str(int(estimate))) - 2, 0)
+    return int(round(estimate / step) * step)
+
+
 def voice_route(rt: AgentRuntime, binding: str) -> str:
     """How a voice call from this agent's topic goes: ``"direct"`` (its Codex
     session on the host takes it), ``"relay"`` (through a Codex relay,
@@ -1034,11 +1068,18 @@ def build_status(
     )
     st.context_used = usage.context_tokens if usage else None
     pct = ctx.get("used_percentage")
+    tokens = ctx.get("total_input_tokens")
     if isinstance(pct, int | float):
         # One source for both numbers: the transcript's last usage lags behind
         # the status line after a /compact.
         st.context_pct = round(pct)
-        if st.context_window:
+        if isinstance(tokens, int) and tokens > 0:
+            full = st.context_window
+            st.context_used = tokens
+            st.context_window = compact_window(tokens, pct, full)
+            if full and st.context_window and st.context_window < full:
+                st.context_max = full
+        elif st.context_window:
             st.context_used = round(pct * st.context_window / 100)
     elif st.context_used is not None:
         known = observed.get(_base_model(st.model_id or ""), ("", None))[1]

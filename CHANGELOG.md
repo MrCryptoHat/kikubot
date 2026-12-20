@@ -100,6 +100,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- The context panel showed a session that compacts early as far fuller than
+  it was: «280k of 1.0M» for 112k used. Claude Code now counts its percentage
+  against where it compacts (400k for a 1M model by default), so the panel
+  shows the real tokens and that point: «112k of 400k, then it compacts».
 - A topic no longer goes silent while its agent runs `claude -p` from a job it
   sent to the background with `(cmd &)` or `nohup`. Such a job leaves the
   agent's process tree, so each `claude -p` in it took the topic over from the

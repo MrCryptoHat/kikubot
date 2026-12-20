@@ -857,3 +857,48 @@ def test_no_question_once_it_left_the_screen(asking):
     asking(_ask_record(), "after_esc")
     assert "ask" not in json.loads(agent_status.build_status("@5", now=NOW).to_json())
     assert agent_status.pending_ask("@5") is None
+
+
+@pytest.mark.parametrize(
+    "tokens,pct,window,compacts_at",
+    [
+        (112000, 28, 1_000_000, 400_000),  # «auto» compacts a 1M model at 400k
+        (446000, 45, 1_000_000, 1_000_000),  # an older session: the whole window
+        (188000, 47, 1_000_000, 400_000),
+        (12000, 3, 1_000_000, 400_000),  # a few percent still lands on a point
+        (86000, 43, 200_000, 200_000),
+        (50000, 20, None, 250_000),  # no window known: the estimate, rounded
+        (1000, 0, 1_000_000, 1_000_000),
+    ],
+)
+def test_the_percentage_counts_against_where_it_compacts(
+    tokens, pct, window, compacts_at
+):
+    assert agent_status.compact_window(tokens, pct, window) == compacts_at
+
+
+def test_context_shows_real_tokens_of_the_compact_point(env):
+    snap = dict(_SNAP)
+    snap["context_window"] = {
+        "used_percentage": 28,
+        "context_window_size": 1_000_000,
+        "total_input_tokens": 112000,
+    }
+    _write(env.dir, "@5", snap)
+    st = agent_status.build_status("@5", now=NOW)
+    # Was 280k of 1.0M: the percentage times the model's window.
+    assert (st.context_used, st.context_window, st.context_max) == (
+        112000,
+        400_000,
+        1_000_000,
+    )
+    data = json.loads(st.to_json())
+    assert data["context"] == {
+        "pct": 28,
+        "used": 112000,
+        "window": 400000,
+        "max": 1000000,
+    }
+    meter = next(s for s in data["sections"] if s["id"] == "context")
+    assert meter["caption"] == "112k of 400k, then it compacts"
+    assert "112k of 400k, then it compacts" in st.card()

@@ -51,7 +51,7 @@ from the results without sending anything.
   "state": "working",
   "model": "Opus 5.5",
   "model_running": "claude-sonnet-5-5",
-  "context": {"pct": 43, "used": 86000, "window": 200000},
+  "context": {"pct": 28, "used": 112000, "window": 400000, "max": 1000000},
   "limits": [
     {"id": "5h", "label": "5 h", "pct_used": 62, "resets_at": 1794306400, "window_minutes": 300},
     {"id": "7d_fable", "label": "7 days · Fable", "pct_used": 4, "resets_at": 1794510000, "window_minutes": 10080}
@@ -80,7 +80,7 @@ Rules:
 | `model` | the model selected for the session |
 | `voice` | `true` when a voice call from this topic would go through, `false` when not; draw the call button by it, not by `runtime` ([voice-format.md](voice-format.md)). Always sent; a bot from before voice calls sends none |
 | `model_running` | present only when the model that answered last differs from `model` (e.g. after an automatic switch) |
-| `context` | `pct` of the window used, `used` tokens, `window` size |
+| `context` | `used` tokens; `window` is what `pct` counts against, the point where the session compacts; `max` the model's full window, present only when it compacts earlier (Claude Code's «auto» /autocompact stops a 1M model near 400k) |
 | `limits[]` | `id` (`5h`, `7d`, `7d_<model>`, or the CLI's own name), `label`, `pct_used`, `resets_at` (unix), `window_minutes` |
 | `ask` | present while the agent waits on a question: `id`, `kind`, `count` (questions); `kind` `widget` (Claude's AskUserQuestion) adds `step` (the question on screen, from 1; 0 = the review before submitting), `kind` `text` (a poll it wrote) adds `message_id`. No text: fetch it with the [`ask` query](#ask) |
 
