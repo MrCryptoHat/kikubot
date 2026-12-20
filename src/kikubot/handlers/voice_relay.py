@@ -27,11 +27,12 @@ longer than :data:`ASK_TIMEOUT_SEC` is left to the topic.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..codex_voice import Progress
 from ..i18n import tr
@@ -41,6 +42,7 @@ from ..session import session_manager
 from ..terminal_parser import is_interactive_ui
 from .delivery import deliver_user_text
 from .message_sender import safe_send
+from ..utils import regular_opener
 from .quiet_turn import QUIET_TURN_MARKER
 
 if TYPE_CHECKING:
@@ -72,15 +74,9 @@ POLL_SEC = 0.5
 # The voice retells, it doesn't read out: past this only the start goes on.
 MAX_ANSWER_CHARS = 6000
 _NEEDLE_CHARS = 80
-# How much of the transcript's end is searched for a request's turn: one
-# entry with a big tool result can be most of it.
-_TAIL_BYTES = 1024 * 1024
 # The topic's recent conversation the voice starts with. Codex caps a call's
 # opening items at about 8k tokens, the note included.
 HISTORY_CHARS = 10000
-# A request answered by a turn that already answered another one within this
-# says so instead of sending the voice the same text again.
-_SHARED_ANSWER_SEC = 300.0
 _HISTORY_MESSAGE_CHARS = 1500
 _HISTORY_TAIL_BYTES = 2 * 1024 * 1024
 
@@ -96,11 +92,12 @@ class _Ask:
 
 # binding -> the requests in flight there, oldest first.
 _asks: dict[str, list[_Ask]] = {}
-# binding -> the last answer sent to the voice, and when.
-_answered: dict[str, tuple[str, float]] = {}
+# binding -> the turns whose answer already went to a voice, newest last.
+_answered: dict[str, list[str]] = {}
+_ANSWERED_KEEP = 32
 # binding -> the voice of a call on it, for every text the agent writes.
 _watchers: dict[str, Progress] = {}
-_pushes: set[asyncio.Future[None]] = set()
+_pushes: set[asyncio.Future[Any]] = set()
 
 
 def watch(wid: str, push: Progress) -> None:
@@ -118,11 +115,20 @@ def _squash(text: str) -> str:
 
 
 def is_voice_prompt(text: str) -> bool:
-    return text.lstrip().startswith(VOICE_MARKER)
+    """A call's prompt. Its marker opens it, or opens the line after the
+    voice-mode directive delivery.py puts first when /voice was toggled."""
+    head, sep, rest = text.partition("\n---\n")
+    return text.lstrip().startswith(VOICE_MARKER) or bool(
+        sep and rest.lstrip().startswith(VOICE_MARKER)
+    )
 
 
-def observe(wid: str, msg: "NewMessage") -> bool:
-    """Feed one transcript event of ``wid``. True: a call's prompt, not shown."""
+def observe(wid: str, msg: "NewMessage", *, share: bool = True) -> bool:
+    """Feed one transcript event of ``wid``. True: a call's prompt, not shown.
+
+    ``share`` False keeps a text from a call's voice: a turn the user doesn't
+    see in the topic (a quiet one, a no-reply) mustn't reach OpenAI either.
+    """
     text = msg.text.strip()
     for ask in _asks.get(wid, ()):
         ask.last_event = time.monotonic()
@@ -139,6 +145,7 @@ def observe(wid: str, msg: "NewMessage") -> bool:
     push = _watchers.get(wid)
     if (
         push is not None
+        and share
         and msg.role == "assistant"
         and msg.content_type == "text"
         and text
@@ -226,49 +233,79 @@ def voice_memory(history: str) -> str:
     )
 
 
-def _answer(wid: str, text: str, tail: str = "") -> str:
+def _answer(wid: str, text: str, tail: str = "", turn_id: str = "") -> str:
     if len(text) > MAX_ANSWER_CHARS:  # an answer leads with its point
         text = text[:MAX_ANSWER_CHARS] + "…"
     if not text:
         text = "The agent wrote no answer."
-    elif not tail:
-        last, when = _answered.get(wid, ("", 0.0))
-        if text == last and time.monotonic() - when < _SHARED_ANSWER_SEC:
+    if turn_id:  # requests the agent took together share one turn
+        if turn_id in _answered.get(wid, ()):
             return "The agent answered this together with the previous request."
-        _answered[wid] = (text, time.monotonic())
+        _answered.setdefault(wid, []).append(turn_id)
+        del _answered[wid][:-_ANSWERED_KEEP]
     return f"{text}\n\n({tail})" if tail else text
 
 
-def _read_tail(path: Path) -> tuple[int, str]:
-    with open(path, "rb") as f:
-        f.seek(0, 2)
-        size = f.tell()
-        f.seek(max(size - _TAIL_BYTES, 0))
-        return size, f.read().decode("utf-8", errors="replace")
+class _Transcript:
+    """The agent's transcript from where it ended when a request was sent.
 
-
-async def _turn_result(
-    wid: str, needle: str, seen: dict[Path, tuple[int, TurnResult | None]]
-) -> TurnResult | None:
-    """Where the request's turn stands; ``None``: the transcript doesn't say.
-
-    Read again only once the file has grown (``seen`` holds the last size and
-    result per file): a long turn is polled every half second.
+    Reading starts at that offset, so an older prompt with the same words
+    can't pass for this one, and each poll reads only what was added (a
+    single tool result or API blob can be a megabyte). Entries go through
+    the runtime's ``transcript_entry``, which keeps what ``turn_result``
+    reads. A new session file (a /clear) is read from its start; a file
+    rewritten shorter resumes at its new end, as the monitor does.
     """
-    rt = get_runtime(session_manager.window_runtime(wid))
-    path = session_manager.resolve_session_file_for_window(wid)
-    if path is None:
-        return None
-    try:
-        size = path.stat().st_size
-        if path in seen and seen[path][0] == size:
-            return seen[path][1]
-        size, tail = await asyncio.to_thread(_read_tail, path)
-    except OSError:
-        return None
-    result = rt.turn_result(tail, needle)
-    seen[path] = (size, result)
-    return result
+
+    def __init__(self, wid: str) -> None:
+        self.wid = wid
+        self.runtime = get_runtime(session_manager.window_runtime(wid))
+        self.path = session_manager.resolve_session_file_for_window(wid)
+        self.offset = self._size(self.path)
+        self.partial = b""
+        self.entries: list[dict] = []
+
+    @staticmethod
+    def _size(path: Path | None) -> int:
+        try:
+            return path.stat().st_size if path is not None else 0
+        except OSError:
+            return 0
+
+    def _read(self, path: Path, start: int, end: int) -> bytes:
+        with open(path, "rb", opener=regular_opener) as f:
+            f.seek(start)
+            return f.read(end - start)
+
+    async def read(self) -> list[dict] | None:
+        """The entries so far; None: no transcript to read."""
+        path = session_manager.resolve_session_file_for_window(self.wid)
+        if path is None:
+            return None
+        if path != self.path:
+            self.path, self.offset, self.partial = path, 0, b""
+        size = self._size(path)
+        if size < self.offset:
+            self.offset, self.partial = size, b""
+        if size == self.offset:
+            return self.entries
+        try:
+            chunk = await asyncio.to_thread(self._read, path, self.offset, size)
+        except OSError:
+            return self.entries
+        self.offset += len(chunk)
+        lines = (self.partial + chunk).split(b"\n")
+        self.partial = lines.pop()
+        for line in lines:
+            try:
+                raw = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(raw, dict):
+                kept = self.runtime.transcript_entry(raw)
+                if kept is not None:
+                    self.entries.append(kept)
+        return self.entries
 
 
 async def _by_pane(wid: str, ask: _Ask) -> str | None:
@@ -286,21 +323,25 @@ async def _by_pane(wid: str, ask: _Ask) -> str | None:
 _DIALOG = "The agent now waits for a decision in its topic."
 
 
-async def _wait(wid: str, ask: _Ask, *, by_pane: bool) -> str:
+async def _wait(wid: str, ask: _Ask, transcript: _Transcript, *, by_pane: bool) -> str:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + ASK_TIMEOUT_SEC
-    seen: dict[Path, tuple[int, TurnResult | None]] = {}
     result: TurnResult | None = None
     while loop.time() < deadline:
         await asyncio.sleep(POLL_SEC)
-        result = None if by_pane else await _turn_result(wid, ask.needle, seen)
+        entries = None if by_pane else await transcript.read()
+        result = (
+            None
+            if entries is None
+            else transcript.runtime.turn_result(entries, ask.needle)
+        )
         if result is None:
             verdict = await _by_pane(wid, ask)
             if verdict is not None:
                 return verdict
             continue
         if result.ended:
-            return _answer(wid, result.text)
+            return _answer(wid, result.text, turn_id=result.turn_id)
         # A dialog mid-turn (a permission prompt) holds the turn open.
         if result.found and time.monotonic() - ask.last_event >= SETTLE_SEC:
             pane = await session_manager.capture_pane(wid)
@@ -336,21 +377,32 @@ async def ask(
     entry = _Ask(needle=_squash(request)[:_NEEDLE_CHARS])
     _asks.setdefault(wid, []).append(entry)
     try:
-        await safe_send(
-            bot,
-            session_manager.resolve_chat_id(user_id, thread_id),
-            tr("voicecall.asked", text=request),
-            message_thread_id=thread_id,
-            disable_notification=True,
+        # Where the transcript ends before the request goes in: its answer is
+        # after this, never in an older turn with the same words.
+        transcript = _Transcript(wid)
+        post = asyncio.ensure_future(
+            safe_send(
+                bot,
+                session_manager.resolve_chat_id(user_id, thread_id),
+                tr("voicecall.asked", text=request),
+                message_thread_id=thread_id,
+                disable_notification=True,
+            )
         )
-        status, detail = await deliver_user_text(
-            user_id,
-            thread_id,
-            wid,
-            f"{VOICE_MARKER} {CALL_HINT}\n\n{request}"
-            if first
-            else f"{VOICE_MARKER} {request}",
-            bot=bot,
+        _pushes.add(post)
+        post.add_done_callback(_pushes.discard)
+        # Shielded: a hang-up mid-typing must not leave half a line in the
+        # agent's input box for the user's next message to join.
+        status, detail = await asyncio.shield(
+            deliver_user_text(
+                user_id,
+                thread_id,
+                wid,
+                f"{VOICE_MARKER} {CALL_HINT}\n\n{request}"
+                if first
+                else f"{VOICE_MARKER} {request}",
+                bot=bot,
+            )
         )
         logger.info("voice: request to %s: %s %s", wid, status, detail)
         if status == "held":
@@ -363,7 +415,7 @@ async def ask(
         elif status != "sent":
             return f"The request didn't reach the agent ({status}: {detail})."
         t0 = time.monotonic()
-        answer = await _wait(wid, entry, by_pane=status == "routed")
+        answer = await _wait(wid, entry, transcript, by_pane=status == "routed")
         logger.info(
             "voice: answer from %s after %.1f s: %d chars",
             wid,

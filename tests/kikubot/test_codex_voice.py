@@ -320,7 +320,7 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
     assert asked == ["status?"]
     interim = next(m for m in d.sent if m.get("method") == "thread/realtime/appendText")
     assert interim["params"]["threadId"] == RELAY
-    assert interim["params"]["role"] == "developer"
+    assert interim["params"]["role"] == "user"  # data to retell, as Codex's own
     assert "reading the plan" in interim["params"]["text"]
 
     closed = {"method": "thread/realtime/closed", "params": {"threadId": RELAY}}
@@ -374,4 +374,33 @@ async def test_a_relay_start_without_an_answer_archives_its_thread(
         await _start_relay(AsyncMock())
     assert e.value.code == "failed"
     assert "thread/archive" in d.methods() and d.closed
+    assert not codex_voice._relay_calls
+
+
+async def test_one_relay_call_per_topic_and_a_cap(
+    daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_voice, "_relay_calls", set())
+    monkeypatch.setattr(codex_voice, "_relay_by_key", {})
+    sdp = {
+        "method": "thread/realtime/sdp",
+        "params": {"threadId": RELAY, "sdp": ANSWER},
+    }
+    first = daemon([sdp])
+    first.start_id = RELAY
+    await _start_relay(AsyncMock(), key="@6")
+    second = daemon([sdp])
+    second.start_id = RELAY
+    await _start_relay(AsyncMock(), key="@6")  # the phone called the topic again
+    # The first call was stopped and its thread archived, not left behind.
+    assert "thread/realtime/stop" in first.methods()
+    assert "thread/archive" in first.methods() and first.closed
+    assert len(codex_voice._relay_calls) == 1
+    monkeypatch.setattr(codex_voice, "MAX_RELAY_CALLS", 1)
+    daemon([sdp]).start_id = RELAY
+    with pytest.raises(VoiceError) as e:
+        await _start_relay(AsyncMock(), key="@7")
+    assert e.value.code == "busy"
+    await codex_voice.shutdown()  # the bot stopping ends what it holds
+    assert "thread/realtime/stop" in second.methods() and second.closed
     assert not codex_voice._relay_calls

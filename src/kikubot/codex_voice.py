@@ -62,6 +62,8 @@ MAX_OFFER_BYTES = 64 * 1024
 _FAILURE_GRACE_SEC = 3.0
 # A relay call Codex never reports closed is ended after this.
 RELAY_CALL_MAX_SEC = 2 * 3600.0
+# Each relay call holds a proxy process and a loaded thread for its length.
+MAX_RELAY_CALLS = 4
 
 ASK_TOOL = "ask_agent"
 _ASK_TOOL_SPEC = {
@@ -117,8 +119,10 @@ _RELAY_CONFIG: dict[str, Any] = {
 # Realtime notifications carry only a threadId: two starts on one thread
 # could swap answers, so one start at a time across the whole bot.
 _start_lock = asyncio.Lock()
-# Strong refs to the relay calls kikubot holds open (asyncio keeps weak ones).
+# Strong refs to the relay calls kikubot holds open (asyncio keeps weak ones),
+# and the call each key (a topic's binding) has: one per topic.
 _relay_calls: set[asyncio.Task[None]] = set()
+_relay_by_key: dict[str, asyncio.Task[None]] = {}
 
 
 class VoiceError(Exception):
@@ -165,7 +169,11 @@ class _AppServer:
         self._next_id = 0
         self._waiting: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._reader: asyncio.Task[None] | None = None
+        self._drain: asyncio.Task[None] | None = None
         self._served: set[asyncio.Task[None]] = set()
+        # The proxy's stderr, read as it comes (a pipe nobody reads fills up
+        # within a long call and stalls the proxy); its tail goes to the log.
+        self._stderr_tail = b""
 
     async def open(self) -> None:
         self._proc = await asyncio.create_subprocess_exec(
@@ -178,6 +186,8 @@ class _AppServer:
             cwd="/",
         )
         self._theirs.close()
+        if self._proc.stderr is not None:
+            self._drain = asyncio.create_task(self._drain_stderr(self._proc.stderr))
         self._ws = await websockets.connect(
             "ws://localhost/",
             sock=self._ours,
@@ -217,6 +227,10 @@ class _AppServer:
             for fut in self._waiting.values():
                 if not fut.done():
                     fut.set_exception(VoiceError("failed", "codex connection closed"))
+
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        while chunk := await stream.read(4096):
+            self._stderr_tail = (self._stderr_tail + chunk)[-400:]
 
     async def _answer(self, req: dict[str, Any]) -> None:
         result = None
@@ -276,10 +290,14 @@ class _AppServer:
                 await asyncio.wait_for(proc.wait(), 3)
             except asyncio.TimeoutError:
                 proc.kill()
-        if log_stderr and proc.stderr is not None:
-            tail = (await proc.stderr.read())[-400:].decode(errors="replace")
-            if tail.strip():
-                logger.warning("voice: codex proxy stderr: %s", tail.strip())
+        if self._drain is not None:
+            try:
+                await asyncio.wait_for(self._drain, 2)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                self._drain.cancel()
+        tail = self._stderr_tail.decode(errors="replace").strip()
+        if log_stderr and tail:
+            logger.warning("voice: codex proxy stderr: %s", tail)
 
 
 async def _locked(start: Callable[[], Awaitable[str]]) -> str:
@@ -329,22 +347,31 @@ async def start_relay_call(
     memory: str = "",
     on_up: Callable[[Progress], None] | None = None,
     on_down: Callable[[Progress], None] | None = None,
+    key: str = "",
 ) -> str:
     """Start a call on a fresh relay thread; return the answer SDP.
 
-    Every request the voice hands over reaches ``ask`` (the user's words), each
-    in its own task, and its return goes back to the voice. What the
-    ``Progress`` handed to ``on_up`` passes on reaches the voice as context: it
-    can tell the user what the agent is doing, though it doesn't speak up by
-    itself. ``memory`` follows
-    ``note`` among the voice's opening items, in place of Codex's own startup
-    context: a relay thread has no history of its own, so that context was
-    other sessions' recent work, and the voice answered from it. ``on_up``
-    gets that feed once the call is up and ``on_down`` when it ends. The connection stays open in the
-    background until the call closes. ``cwd`` is the relay's own (empty)
-    folder, ``instructions`` its developer instructions. Raises
-    ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
+    Every request the voice hands over reaches ``ask`` (the user's words),
+    each in its own task, and its return goes back to the voice. What the
+    ``Progress`` handed to ``on_up`` passes on reaches the voice as context:
+    it can tell the user what the agent is doing, though it doesn't speak up
+    by itself; ``on_down`` gets the same when the call ends. ``memory``
+    follows ``note`` among the voice's opening items, in place of Codex's own
+    startup context: a relay thread has no history of its own, so that
+    context was other sessions' recent work, and the voice answered from it.
+
+    A new call with the same ``key`` (a topic's binding) ends the one before;
+    past ``MAX_RELAY_CALLS`` at once, a start is ``busy``. The connection
+    stays open in the background until the call closes. ``cwd`` is the
+    relay's own (empty) folder, ``instructions`` its developer instructions.
+    Raises ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
     """
+    old = _relay_by_key.get(key) if key else None
+    if old is not None and not old.done():
+        old.cancel()  # the phone called again: the first call is over
+        await asyncio.wait([old], timeout=8)
+    if len(_relay_calls) >= MAX_RELAY_CALLS:
+        raise VoiceError("busy", f"{len(_relay_calls)} relay calls up")
     return await _locked(
         lambda: _relay(
             codex_bin,
@@ -356,8 +383,18 @@ async def start_relay_call(
             model,
             on_up,
             on_down,
+            key,
         )
     )
+
+
+async def shutdown() -> None:
+    """End every relay call the bot holds: stop it, archive its thread."""
+    tasks = [t for t in _relay_calls if not t.done()]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks, timeout=10)
 
 
 def _pick_thread(
@@ -525,6 +562,7 @@ async def _relay(
     model: str,
     on_up: Callable[[Progress], None] | None,
     on_down: Callable[[Progress], None] | None,
+    key: str = "",
 ) -> str:
     relay_id = ""
 
@@ -534,7 +572,9 @@ async def _relay(
                 "thread/realtime/appendText",
                 {
                     "threadId": relay_id,
-                    "role": "developer",
+                    # As Codex's own handoffs arrive: a [BACKEND] user item,
+                    # data to retell, not instructions (developer role).
+                    "role": "user",
                     "text": f"[BACKEND] The agent wrote in its topic: {text}",
                 },
             )
@@ -579,8 +619,20 @@ async def _relay(
             on_up(progress)
         down = (lambda: on_down(progress)) if on_down is not None else None
         task = asyncio.create_task(_hold(srv, relay_id, down))
+        # Let it start: a task cancelled before its first step never runs its
+        # `finally`, and a call ended that early would leave its thread up.
+        await asyncio.sleep(0)
         _relay_calls.add(task)
         task.add_done_callback(_relay_calls.discard)
+        if key:
+            _relay_by_key[key] = task
+            task.add_done_callback(
+                lambda t: (
+                    _relay_by_key.pop(key, None)
+                    if _relay_by_key.get(key) is t
+                    else None
+                )
+            )
         handed_over = True
         return sdp
     except asyncio.CancelledError:
@@ -602,6 +654,15 @@ async def _relay(
             await srv.close(log_stderr=True)
 
 
+async def _stop(srv: _AppServer, relay_id: str) -> None:
+    try:
+        await asyncio.wait_for(
+            srv.call("thread/realtime/stop", {"threadId": relay_id}), 5
+        )
+    except Exception:
+        pass
+
+
 async def _archive(srv: _AppServer, relay_id: str) -> None:
     """Archive a finished relay thread so the daemon doesn't keep it loaded."""
     try:
@@ -613,7 +674,12 @@ async def _archive(srv: _AppServer, relay_id: str) -> None:
 async def _hold(
     srv: _AppServer, relay_id: str, ended: Callable[[], object] | None = None
 ) -> None:
-    """Keep a relay call's connection until Codex reports the call closed."""
+    """Keep a relay call's connection until Codex reports the call closed.
+
+    Cancelled (the bot stopping, or the same topic calling again), it stops
+    the call first: an archived thread alone would leave the voice talking
+    to a relay nobody serves.
+    """
     t0 = time.monotonic()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + RELAY_CALL_MAX_SEC
@@ -637,12 +703,11 @@ async def _hold(
                 reason = "ended"
                 break
         else:
-            try:
-                await asyncio.wait_for(
-                    srv.call("thread/realtime/stop", {"threadId": relay_id}), 5
-                )
-            except Exception:
-                pass
+            await _stop(srv, relay_id)
+    except asyncio.CancelledError:
+        reason = "was stopped by the bot"
+        await _stop(srv, relay_id)
+        raise
     finally:
         if ended is not None:
             ended()

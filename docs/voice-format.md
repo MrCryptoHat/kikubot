@@ -16,12 +16,17 @@ for a Claude Code topic.
   the bot. The bot types each request into the agent at once, as a message
   (an agent at work queues it, so a second request needn't wait for the
   first), posts it silently in the topic (🎙), and gives back the text the
-  turn that took it ended with, found in the transcript by that request.
-  Requests the agent took together share one answer. Interim texts reach the voice as they come, so
+  turn that took it ended with. The bot finds that turn in the transcript
+  from where it ended when the request went in, so an older prompt with the
+  same words can't pass for it; a request typed while the agent works joins
+  its running turn. Requests the agent took together share one answer. One
+  call per topic: calling again ends the call before; at most 4 relay calls
+  at once. Interim texts reach the voice as they come, so
   it can say what the agent is doing. The voice starts the call knowing the
   topic's recent conversation (up to 10,000 characters) and gets every text
-  the agent writes during the call, so it answers what that already settles
-  by itself and passes on only the rest. An answer taking over 2 minutes is left
+  the agent writes during the call as data to retell, so it answers what
+  that already settles by itself and passes on only the rest. A turn the
+  topic doesn't show (a quiet one, a no-reply) isn't passed on. An answer taking over 2 minutes is left
   to the topic. The bot keeps the relay's connection until the call closes,
   then archives the relay. The relay adds a few seconds per request;
   `KIKUBOT_VOICE_RELAY_MODEL` picks a small fast Codex model for it.

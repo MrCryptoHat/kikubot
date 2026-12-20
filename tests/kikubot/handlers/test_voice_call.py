@@ -438,3 +438,15 @@ def test_folder_voice_instructions_absent_long_or_in_a_container(env, tmp_path) 
     assert voice_call._folder_voice("docker:box", None) == "x" * 2000
     env.workspace = None
     assert voice_call._folder_voice("docker:box", None) == ""
+
+
+def test_a_fifo_for_a_voice_file_doesnt_hang_the_bot(env, tmp_path) -> None:
+    import os
+
+    (tmp_path / ".kikubot").mkdir()
+    os.mkfifo(tmp_path / ".kikubot" / "voice.md")  # a container could plant one
+    assert voice_call._folder_voice("@5", str(tmp_path)) == ""
+    os.remove(tmp_path / ".kikubot" / "voice.md")
+    (tmp_path / "elsewhere.md").write_text("secret")
+    os.symlink(tmp_path / "elsewhere.md", tmp_path / ".kikubot" / "voice.md")
+    assert voice_call._folder_voice("@5", str(tmp_path)) == ""  # not through a link

@@ -21,8 +21,25 @@ def _m(text: str, **kw) -> NewMessage:
     return NewMessage(session_id="s", text=text, is_complete=True, **kw)
 
 
+_uuids = iter(range(10**6))
+
+
 def _entry(kind: str, **kw) -> str:
-    return json.dumps({"type": kind, **kw}) + "\n"
+    return json.dumps({"type": kind, "uuid": f"u{next(_uuids)}", **kw}) + "\n"
+
+
+def _entries(tail: str) -> list[dict]:
+    """The transcript as the relay keeps it: parsed, through the runtime."""
+    claude = get_runtime("claude")
+    out = []
+    for line in tail.splitlines():
+        try:
+            kept = claude.transcript_entry(json.loads(line))
+        except ValueError:
+            continue
+        if kept is not None:
+            out.append(kept)
+    return out
 
 
 def _prompt(text: str) -> str:
@@ -128,6 +145,7 @@ async def test_the_pane_cant_end_a_turn_the_transcript_keeps_open(
     # the agent is still thinking until the transcript closes the turn.
     agent.use_transcript(tmp_path / "s.jsonl")
     task = _ask("status?")
+    await asyncio.sleep(0.05)
     agent.write(_prompt("(voice call) status?"), _said("Checking…", "tool_use"))
     await asyncio.sleep(0.3)
     assert not task.done()
@@ -172,8 +190,10 @@ async def test_an_answer_past_the_timeout_is_left_to_the_topic(
 ) -> None:
     monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 0.3)
     agent.use_transcript(tmp_path / "s.jsonl")
+    task = _ask("refactor")
+    await asyncio.sleep(0.05)
     agent.write(_prompt("(voice call) refactor"), _said("Starting.", "tool_use"))
-    answer = await _ask("refactor")
+    answer = await task
     assert answer.startswith("Starting.") and "still working" in answer
 
 
@@ -181,6 +201,7 @@ async def test_a_dialog_mid_turn_is_reported(agent, tmp_path, monkeypatch) -> No
     monkeypatch.setattr(voice_relay, "is_interactive_ui", lambda _p: True)
     agent.use_transcript(tmp_path / "s.jsonl")
     task = _ask("deploy")
+    await asyncio.sleep(0.05)
     agent.write(
         _prompt("(voice call) deploy"), _said("Need your OK to push.", "tool_use")
     )
@@ -207,7 +228,7 @@ async def test_a_dialog_mid_turn_is_reported(agent, tmp_path, monkeypatch) -> No
 def test_claude_finds_a_requests_turn_in_its_transcript(
     tail, found, ended, text
 ) -> None:
-    result = get_runtime("claude").turn_result(tail, "(voice call) hi")
+    result = get_runtime("claude").turn_result(_entries(tail), "(voice call) hi")
     assert (result.found, result.ended, result.text) == (found, ended, text)
 
 
@@ -321,3 +342,61 @@ async def test_the_hint_stays_out_of_the_voices_memory(agent) -> None:
         return_value=([{"role": "user", "text": hinted, "content_type": "text"}], 1)
     )
     assert await voice_relay.recent_history(WID) == "User: status?"
+
+
+async def test_an_older_prompt_with_the_same_words_is_not_this_one(
+    agent, tmp_path, monkeypatch
+) -> None:
+    # The agent answered «status?» before; now it is busy and hasn't taken the
+    # new one. The old turn must not pass for the new request's answer.
+    monkeypatch.setattr(voice_relay, "ASK_TIMEOUT_SEC", 0.3)
+    agent.use_transcript(tmp_path / "s.jsonl")
+    agent.write(_prompt("(voice call) status?"), _said("Old: all green."), _end())
+    agent.write(_prompt("a long task"), _said("Working…", "tool_use"))
+    assert "hasn't taken the request" in await _ask("status?")
+
+
+async def test_a_request_the_agent_takes_mid_turn_is_answered(agent, tmp_path) -> None:
+    # Typed while the agent works, a prompt joins its running turn as a
+    # queued command, not as a user entry.
+    agent.use_transcript(tmp_path / "s.jsonl")
+    agent.write(_prompt("a long task"), _said("Working…", "tool_use"))
+    task = _ask("how far along?")
+    await asyncio.sleep(0.05)
+    queued = {"type": "queued_command", "prompt": "(voice call) how far along?"}
+    agent.write(
+        _entry("attachment", attachment=queued),
+        _tool_result(),
+        _said("Halfway: 3 of 6 files done."),
+        _end(),
+    )
+    assert await asyncio.wait_for(task, 1) == "Halfway: 3 of 6 files done."
+
+
+async def test_a_huge_entry_doesnt_push_the_request_out_of_sight(
+    agent, tmp_path
+) -> None:
+    agent.use_transcript(tmp_path / "s.jsonl")
+    task = _ask("status?")
+    await asyncio.sleep(0.05)
+    blob = _entry("api-request-blob", body="x" * (2 * 1024 * 1024))
+    agent.write(
+        _prompt("(voice call) status?"), blob, _said("All green."), blob, _end()
+    )
+    assert await asyncio.wait_for(task, 2) == "All green."
+
+
+def test_a_call_prompt_behind_the_voice_mode_directive_is_still_one() -> None:
+    assert voice_relay.is_voice_prompt("[voice on: …]\n\n---\n(voice call) status?")
+    assert not voice_relay.is_voice_prompt("notes\n\n---\nnot a call")
+
+
+async def test_a_hidden_turn_stays_out_of_the_voice(agent) -> None:
+    push = AsyncMock()
+    voice_relay.watch(WID, push)
+    try:
+        voice_relay.observe(WID, _m("Read the mail."), share=False)  # a quiet turn
+        await asyncio.sleep(0)
+        push.assert_not_awaited()
+    finally:
+        voice_relay.unwatch(WID, push)

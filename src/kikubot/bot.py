@@ -145,6 +145,7 @@ from .handlers.message_sender import (
 from .handlers.diff_view import capture_and_send as capture_and_send_diffs
 from .runtimes import get_runtime
 from .handlers.provisioning import wait_for_topic
+from . import codex_voice
 from .handlers import quiet_turn, voice_relay
 from .handlers import send_markers
 from .handlers.reaction_confirm import handle_message_reaction
@@ -1004,7 +1005,9 @@ async def handle_new_message(msg: NewMessage, bot: Bot) -> None:
 
         # A voice call waiting on this agent sees every event; the call's own
         # prompt stays out of the chat (the request was posted already).
-        if voice_relay.observe(wid, msg):
+        if voice_relay.observe(
+            wid, msg, share=not quiet_turn.is_quiet(wid) and not is_no_reply(msg)
+        ):
             continue
 
         # A turn the chat's user didn't start shows them only its outcome:
@@ -1431,6 +1434,7 @@ async def post_shutdown(application: Application) -> None:
     global _status_poll_task
 
     await plugins.on_shutdown()
+    await codex_voice.shutdown()  # stop the calls the bot holds, archive relays
 
     if _status_poll_task:
         _status_poll_task.cancel()

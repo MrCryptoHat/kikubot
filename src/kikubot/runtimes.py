@@ -97,6 +97,7 @@ class TurnResult:
     found: bool  # the prompt is in the transcript: the agent took it
     ended: bool
     text: str  # the turn's last text so far; its answer once ended
+    turn_id: str = ""  # the entry that ended the turn: requests it shares
 
 
 def _text_blocks(content: object) -> list[str]:
@@ -625,7 +626,7 @@ class AgentRuntime(abc.ABC):
     voice_calls: bool = False
     #: A call from the topic can reach the agent through a Codex relay
     #: (handlers/voice_relay.py): the bot types each request into the pane
-    #: and needs the runtime's busy check to tell when the answer is done.
+    #: and finds its answer in the transcript (``turn_result``).
     voice_relay: bool = False
 
     def image_marker(self, path: str) -> str:
@@ -813,15 +814,21 @@ class AgentRuntime(abc.ABC):
         """
         return is_claude_working(pane_text)
 
-    def turn_result(self, transcript_tail: str, request: str) -> TurnResult | None:
-        """Where the turn that took ``request`` stands, read from the transcript.
+    def transcript_entry(self, entry: dict) -> dict | None:
+        """The part of a transcript entry ``turn_result`` reads, or None to drop
+        it: a call keeps a turn's entries in memory, and a tool result or an
+        API request blob can be a megabyte."""
+        return None
 
-        ``request`` is a prompt's text, whitespace squashed; the turn is the one
-        whose prompt holds it (queued prompts may be joined into one). ``None``:
-        this runtime's transcript doesn't say, so the caller goes by the pane.
-        A voice call waits on it (handlers/voice_relay.py): the pane alone
-        misread a thinking agent as done whenever the status line took a form
-        the parser didn't know.
+    def turn_result(self, entries: list[dict], request: str) -> TurnResult | None:
+        """Where the turn that took ``request`` stands.
+
+        ``entries`` are the transcript's entries written since the request
+        was sent, through ``transcript_entry``; ``request`` is its text,
+        whitespace squashed. ``None``: this runtime's transcript doesn't say,
+        so the caller goes by the pane. A voice call waits on it
+        (handlers/voice_relay.py): the pane alone misread a thinking agent
+        as done whenever the status line took a form the parser didn't know.
         """
         return None
 
@@ -868,44 +875,73 @@ class ClaudeRuntime(AgentRuntime):
     diff_boundary_re = re.compile(r"^[●⏺]")
     voice_relay = True
 
-    def turn_result(self, transcript_tail: str, request: str) -> TurnResult | None:
-        # Claude Code closes a turn with a `system`/`turn_duration` entry, and
-        # its last assistant entry carries stop_reason `end_turn` (a tool call
-        # carries `tool_use`; a tool result is a `user` entry). The answer is
-        # the text after the turn's last `user` entry, each block of a message
-        # its own entry. A prompt sent while the agent works joins the turn
-        # running then («Enter to send them now») or the next one.
-        entries = []
-        for line in transcript_tail.splitlines():
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue  # the cut first line, or a torn write
-            if isinstance(entry, dict):
-                entries.append(entry)
-        start = None
-        for i in range(len(entries) - 1, -1, -1):
-            e = entries[i]
-            if e.get("type") == "user" and request in " ".join(_prompt_text(e).split()):
-                start = i
-                break
+    def transcript_entry(self, entry: dict) -> dict | None:
+        # A turn closes with a `system`/`turn_duration` entry, and its last
+        # assistant entry carries stop_reason `end_turn` (a tool call carries
+        # `tool_use`; a tool result is a `user` entry with no text). A prompt
+        # typed while the agent works is no `user` entry at all: it joins the
+        # running turn as an `attachment` of type `queued_command`.
+        kind = entry.get("type")
+        uid = str(entry.get("uuid") or "")
+        if kind == "system" and entry.get("subtype") == "turn_duration":
+            return {"type": "end", "uuid": uid}
+        if kind == "attachment":
+            att = entry.get("attachment")
+            if isinstance(att, dict) and att.get("type") == "queued_command":
+                return {
+                    "type": "prompt",
+                    "uuid": uid,
+                    "text": str(att.get("prompt") or ""),
+                }
+            return None
+        if kind not in ("user", "assistant"):
+            return None
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            message = {}
+        texts = _text_blocks(message.get("content"))
+        if kind == "user":
+            return {
+                "type": "prompt" if texts else "result",
+                "uuid": uid,
+                "text": " ".join(texts),
+            }
+        return {
+            "type": "said",
+            "uuid": uid,
+            "texts": texts,
+            "end": message.get("stop_reason") == "end_turn",
+        }
+
+    def turn_result(self, entries: list[dict], request: str) -> TurnResult | None:
+        start = next(
+            (
+                i
+                for i, e in enumerate(entries)
+                if e["type"] == "prompt" and request in " ".join(e["text"].split())
+            ),
+            None,
+        )
         if start is None:
             return TurnResult(found=False, ended=False, text="")
         texts: list[str] = []
         ended = False
+        turn_id = ""
         for e in entries[start + 1 :]:
-            kind = e.get("type")
-            if kind == "system" and e.get("subtype") == "turn_duration":
-                ended = True
-                break
-            if kind == "user":
-                texts = []  # a tool result: what came before it was interim
-            elif kind == "assistant":
-                message = e.get("message") if isinstance(e.get("message"), dict) else {}
-                texts += _text_blocks(message.get("content"))
-                if message.get("stop_reason") == "end_turn":
-                    ended = True  # a turn_duration follows, if any
-        return TurnResult(found=True, ended=ended, text="\n\n".join(texts))
+            kind = e["type"]
+            if kind == "end":
+                return TurnResult(True, True, "\n\n".join(texts), e["uuid"] or turn_id)
+            if ended and kind != "said":
+                break  # past the reply's last blocks, and no turn_duration came
+            if kind == "result":
+                texts = []  # a tool ran: what came before it was interim
+            elif kind == "said":
+                texts += e["texts"]
+                if e["end"]:
+                    ended, turn_id = True, e["uuid"]
+        return TurnResult(
+            found=True, ended=ended, text="\n\n".join(texts), turn_id=turn_id
+        )
 
     # Claude Code offers the full panel — this is the historical baseline.
     panel_actions = frozenset(
