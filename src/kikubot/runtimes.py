@@ -783,6 +783,16 @@ class AgentRuntime(abc.ABC):
         """
         return is_claude_working(pane_text)
 
+    def turn_ended(self, transcript_tail: str) -> bool | None:
+        """From the end of a session's transcript: has its latest turn ended?
+
+        ``None``: this runtime's transcript doesn't say, so the caller goes by
+        the pane (``is_working``). A voice call waits on it
+        (handlers/voice_relay.py). The pane alone misread a thinking agent as
+        done whenever the status line took a form the parser didn't know.
+        """
+        return None
+
     def unsent_in_composer(self, pane_text: str, sent: str) -> bool:
         """True iff typed ``sent`` still sits unsubmitted in the input box.
 
@@ -825,6 +835,30 @@ class ClaudeRuntime(AgentRuntime):
     )
     diff_boundary_re = re.compile(r"^[●⏺]")
     voice_relay = True
+
+    def turn_ended(self, transcript_tail: str) -> bool | None:
+        # Claude Code closes a turn with a `system`/`turn_duration` entry; its
+        # last assistant entry carries stop_reason `end_turn` (a tool call
+        # carries `tool_use`, and a tool result is a `user` entry). Bookkeeping
+        # entries (titles, snapshots, api-request…) say nothing either way.
+        for line in reversed(transcript_tail.splitlines()):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue  # the cut first line, or a torn write
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("type")
+            if kind == "system" and entry.get("subtype") == "turn_duration":
+                return True
+            if kind == "user":
+                return False
+            if kind == "assistant":
+                message = entry.get("message")
+                stop = message.get("stop_reason") if isinstance(message, dict) else None
+                return stop == "end_turn"
+        return False
+
     # Claude Code offers the full panel — this is the historical baseline.
     panel_actions = frozenset(
         {

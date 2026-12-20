@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kikubot import bot
 from kikubot.handlers import voice_relay
+from kikubot.runtimes import get_runtime
 from kikubot.session_monitor import NewMessage
 
 IDLE = "out\n" + "─" * 40 + "\n  ❯ \n" + "─" * 40 + "\n"
@@ -31,6 +33,9 @@ class _Agent:
         self.sm.capture_pane = AsyncMock(side_effect=lambda _w: self.pane)
         self.sm.is_agent_working.side_effect = lambda _w, _p: self.working
         self.sm.resolve_chat_id.return_value = -100
+        self.sm.window_runtime.return_value = "claude"
+        # No transcript by default: the pane decides (a runtime without marks).
+        self.sm.resolve_session_file_for_window.return_value = None
 
     async def deliver(self, _uid, _thread, _wid, text, *, bot=None):
         self.typed.append(text)
@@ -168,3 +173,48 @@ async def test_the_chat_never_shows_a_call_prompt() -> None:
     ):
         await bot.handle_new_message(_m("(voice call) hi", role="user"), MagicMock())
     enqueue.assert_not_awaited()
+
+
+def _entry(kind: str, **kw) -> str:
+    return json.dumps({"type": kind, **kw}) + "\n"
+
+
+def _assistant(stop: str) -> str:
+    return _entry("assistant", message={"stop_reason": stop, "content": []})
+
+
+@pytest.mark.parametrize(
+    "tail,ended",
+    [
+        (_assistant("end_turn") + _entry("system", subtype="turn_duration"), True),
+        (_assistant("end_turn") + _entry("last-prompt") + _entry("custom-title"), True),
+        (_assistant("tool_use"), False),
+        (_assistant("tool_use") + _entry("user"), False),  # a tool result
+        (
+            _entry("system", subtype="turn_duration") + _entry("user"),
+            False,
+        ),  # next turn
+        ('{"type": "assist' + "\n" + _entry("api-request"), False),  # torn, nothing
+    ],
+)
+def test_claude_reads_the_turns_end_from_its_transcript(tail, ended) -> None:
+    assert get_runtime("claude").turn_ended(tail) is ended
+
+
+async def test_the_transcripts_end_mark_decides_not_the_pane(
+    agent, monkeypatch, tmp_path
+) -> None:
+    # The pane reads idle all along (a status line the parser doesn't know):
+    # the agent is still thinking until the transcript closes the turn.
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text(_entry("user") + _assistant("tool_use"))
+    agent.sm.resolve_session_file_for_window.return_value = transcript
+    monkeypatch.setattr(voice_relay.config, "monitor_poll_interval", 0.05)
+    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "status?"))
+    await _turn(_m("(voice call) status?", role="user"), _m("Reading the plan…"))
+    await asyncio.sleep(0.3)
+    assert not task.done()
+    with transcript.open("a") as f:
+        f.write(_assistant("end_turn") + _entry("system", subtype="turn_duration"))
+    voice_relay.observe(WID, _m("All green."))
+    assert await asyncio.wait_for(task, 2) == "All green."

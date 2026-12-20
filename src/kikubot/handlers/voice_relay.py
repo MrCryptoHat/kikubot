@@ -6,12 +6,17 @@ each request to :func:`ask`, which types it into the agent's pane through the
 normal delivery path, marked :data:`VOICE_MARKER`, and waits for the turn it
 starts. Each text the agent writes on the way reaches the voice as context
 at once (it can say what the agent is doing if asked); the turn's last text
-is the answer. All of them reach the topic as usual. The request itself is posted silently in the topic, so the topic keeps
-the whole conversation: the marked prompt is never shown there.
+is the answer. All of them reach the topic as usual. The request itself is
+posted silently in the topic, so the topic keeps the whole conversation: the
+marked prompt is never shown there.
 
 Turn start is the marked prompt reaching the transcript (it may wait behind a
-running turn); turn end is inferred as in quiet_turn.py: an idle pane and a
-transcript still for :data:`SETTLE_SEC`. An answer that takes longer than
+running turn). Turn end is the runtime's own mark in the transcript
+(``AgentRuntime.turn_ended``), read after the transcript has been still for
+:data:`SETTLE_SEC`; only a runtime whose transcript has none falls back to
+an idle pane. The pane alone was wrong: while the agent thought, a status
+line the parser didn't know read as idle, the call got «no answer» 8 s in,
+and the voice made one up. An answer that takes longer than
 :data:`ASK_TIMEOUT_SEC` is left to the topic.
 """
 
@@ -21,11 +26,14 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..codex_voice import Progress
 from ..i18n import tr
+from ..config import config
 from ..inject.core import sanitize_inject_text
+from ..runtimes import get_runtime
 from ..session import session_manager
 from ..terminal_parser import is_interactive_ui
 from .delivery import deliver_user_text
@@ -47,6 +55,9 @@ POLL_SEC = 0.5
 # The voice retells, it doesn't read out: past this only the start goes on.
 MAX_ANSWER_CHARS = 6000
 _NEEDLE_CHARS = 80
+# How much of the transcript's end is read for the turn's end mark: one
+# entry with a big tool result can be most of it.
+_TAIL_BYTES = 1024 * 1024
 
 
 @dataclass
@@ -91,10 +102,13 @@ def relay_instructions(agent: str) -> str:
     """Developer instructions of the relay thread: pass words on, nothing else."""
     return (
         f"You relay a voice conversation to the user's agent «{agent}». For every"
-        f" request, call ask_agent once with the user's words, verbatim and whole,"
-        " and reply with exactly what it returns. Never use any other tool, never"
-        " read files or run commands, and never answer by yourself: only the agent"
-        " knows the user's work."
+        " request, call ask_agent once with what the user asks now, in their own"
+        " words. Leave out the call's transcript and the voice's own lines; add"
+        " a few words from earlier only when the request makes no sense without"
+        " them. Then reply with exactly the text ask_agent returned, never an"
+        " empty reply. Never use any other tool, never read files or run"
+        " commands, and never answer by yourself: only the agent knows the"
+        " user's work."
     )
 
 
@@ -104,9 +118,13 @@ def voice_note(agent: str, host: str, folder: str) -> str:
         f"You are the voice of the Claude Code agent «{agent}», which runs on the"
         f" machine «{host}» in {folder}. The backend passes each request to that"
         " agent and returns its answer; its work also shows in its Telegram topic."
-        " Questions about yourself, where you run, what you are working on or did,"
-        " and the machine or its files go to the backend: never answer them from"
-        " general knowledge. Keep answers short and never read out code, tables or"
+        " You know nothing of that work yourself, and anything in your startup"
+        " context may be another session's. So every question and request goes"
+        " to the backend, about the agent, the project, plans, what to test or"
+        ' what it did, except a greeting or "can you hear me". Then wait for'
+        " the backend's answer and retell it: while waiting say at most that"
+        " you are asking, and never answer from your own guess, even if it"
+        " seems obvious. Keep answers short and never read out code, tables or"
         " long lists."
     )
 
@@ -121,24 +139,71 @@ def _answer(ask: _Ask, tail: str) -> str:
     return f"{text}\n\n({tail})" if tail else text
 
 
+def _read_tail(path: Path) -> tuple[int, str]:
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        f.seek(max(size - _TAIL_BYTES, 0))
+        return size, f.read().decode("utf-8", errors="replace")
+
+
+async def _turn_ended(
+    wid: str, seen: dict[Path, tuple[int, bool | None]]
+) -> bool | None:
+    """The runtime's own end-of-turn mark in the transcript; None: no mark to go by.
+
+    Read again only once the file has grown (``seen`` holds the last size and
+    verdict per file): a long turn is polled every half second.
+    """
+    rt = get_runtime(session_manager.window_runtime(wid))
+    path = session_manager.resolve_session_file_for_window(wid)
+    if path is None:
+        return None
+    try:
+        size = path.stat().st_size
+        if path in seen and seen[path][0] == size:
+            return seen[path][1]
+        size, tail = await asyncio.to_thread(_read_tail, path)
+    except OSError:
+        return None
+    verdict = rt.turn_ended(tail)
+    seen[path] = (size, verdict)
+    return verdict
+
+
 async def _wait_turn(wid: str, ask: _Ask, progress: Progress | None) -> str:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + ASK_TIMEOUT_SEC
     passed = 0  # texts already passed on as interim
+    ended_at: float | None = None  # when the transcript first showed the end
+    seen: dict[Path, tuple[int, bool | None]] = {}
     while loop.time() < deadline:
         await asyncio.sleep(POLL_SEC)
         if progress is not None:
             while passed < len(ask.texts) - 1:  # the last may still be the answer
                 await progress(ask.texts[passed])
                 passed += 1
-        if not ask.started or time.monotonic() - ask.last_event < SETTLE_SEC:
+        if not ask.started:
             continue
-        pane = await session_manager.capture_pane(wid)
+        settled = time.monotonic() - ask.last_event >= SETTLE_SEC
+        pane = await session_manager.capture_pane(wid) if settled else None
         if pane and is_interactive_ui(pane):
             return _answer(ask, "The agent now waits for a decision in its topic.")
-        if session_manager.is_agent_working(wid, pane):
+        ended = await _turn_ended(wid, seen)
+        if ended is None:  # no mark in this runtime's transcript: the pane
+            if settled and not session_manager.is_agent_working(wid, pane):
+                return _answer(ask, "")
             continue
-        return _answer(ask, "")
+        if not ended:
+            ended_at = None
+            continue
+        # The end mark is written with the last text; the monitor reads the
+        # file on its own schedule, so give it one poll to pass that text on.
+        now = time.monotonic()
+        if ended_at is None:
+            ended_at = now
+        if now - ended_at >= config.monitor_poll_interval + 0.5:
+            return _answer(ask, "")
     if not ask.started:
         return (
             "The agent hasn't taken the request yet: it is busy with something"
