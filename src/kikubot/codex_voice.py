@@ -64,6 +64,22 @@ _FAILURE_GRACE_SEC = 3.0
 RELAY_CALL_MAX_SEC = 2 * 3600.0
 # Each relay call holds a proxy process and a loaded thread for its length.
 MAX_RELAY_CALLS = 4
+# Stopping a relay closes Codex's side of the call, not the phone's line to
+# OpenAI: the voice talks on with no agent behind it, answering «let me
+# check» to every request (2026-12-20, a call cut by a bot restart). So a
+# call the bot ends tells the voice first, and gives it this long to speak.
+FAREWELL_SEC = 2.0
+_BOT_STOPPING = "bot stopping"  # the cancel message shutdown() sends
+_BYE_RESTART = (
+    "[BACKEND] The bot that links this call to the agent is restarting: from"
+    " now on nothing you pass on reaches the agent. Tell the user in one short"
+    " sentence that this call has to end and to call again in a minute."
+)
+_BYE_TIME_CAP = (
+    "[BACKEND] This call has reached its two-hour limit: from now on nothing"
+    " you pass on reaches the agent. Tell the user in one short sentence that"
+    " this call has to end and to call again."
+)
 
 ASK_TOOL = "ask_agent"
 _ASK_TOOL_SPEC = {
@@ -413,7 +429,7 @@ async def shutdown() -> None:
     """End every relay call the bot holds: stop it, archive its thread."""
     tasks = [t for t in _relay_calls if not t.done()]
     for task in tasks:
-        task.cancel()
+        task.cancel(_BOT_STOPPING)
     if tasks:
         await asyncio.wait(tasks, timeout=10)
 
@@ -676,6 +692,21 @@ async def _relay(
             await srv.close(log_stderr=True)
 
 
+async def _farewell(srv: _AppServer, relay_id: str, text: str) -> None:
+    """Have the voice tell the user the call is ending (see FAREWELL_SEC)."""
+    try:
+        await asyncio.wait_for(
+            srv.call(
+                "thread/realtime/appendText",
+                {"threadId": relay_id, "role": "user", "text": text},
+            ),
+            3,
+        )
+        await asyncio.sleep(FAREWELL_SEC)
+    except Exception as e:
+        logger.info("voice: relay %s farewell not passed on: %s", relay_id, e)
+
+
 async def _stop(srv: _AppServer, relay_id: str) -> None:
     try:
         await asyncio.wait_for(
@@ -753,7 +784,8 @@ async def _hold(
 
     Cancelled (the bot stopping, or the same topic calling again), it stops
     the call first: an archived thread alone would leave the voice talking
-    to a relay nobody serves.
+    to a relay nobody serves. A bot stopping and the time cap say goodbye
+    through the voice before that (FAREWELL_SEC).
     """
     t0 = time.monotonic()
     loop = asyncio.get_running_loop()
@@ -778,9 +810,14 @@ async def _hold(
                 reason = "ended"
                 break
         else:
+            await _farewell(srv, relay_id, _BYE_TIME_CAP)
             await _stop(srv, relay_id)
-    except asyncio.CancelledError:
+    except asyncio.CancelledError as e:
         reason = "was stopped by the bot"
+        # The same topic calling again needs no goodbye: that phone has
+        # moved on to the new call.
+        if e.args and e.args[0] == _BOT_STOPPING:
+            await _farewell(srv, relay_id, _BYE_RESTART)
         await _stop(srv, relay_id)
         raise
     finally:

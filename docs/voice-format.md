@@ -30,7 +30,10 @@ for a Claude Code topic.
   to the topic. The bot keeps the relay's connection until the call closes,
   then archives the relay. An archived relay still holds the call's whole
   text (what the user said, the voice's replies, the opening note), so the
-  bot deletes it through Codex 7 days after its last change. The relay adds a few seconds per request;
+  bot deletes it through Codex 7 days after its last change. Ending the
+  relay doesn't hang up the phone's line to OpenAI, so when the bot ends a
+  call itself (it is stopping, or the call hit its 2-hour cap) it first asks
+  the voice to tell the user the call is over. The relay adds a few seconds per request;
   `KIKUBOT_VOICE_RELAY_MODEL` picks a small fast Codex model for it.
 - Other runtimes answer `no_voice`.
 

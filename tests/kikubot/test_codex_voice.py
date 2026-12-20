@@ -466,3 +466,58 @@ async def test_a_failed_listing_deletes_nothing(daemon) -> None:
     with pytest.raises(VoiceError):
         await codex_voice.sweep_relays("codex", "/r")
     assert d.deleted == [] and d.closed
+
+
+def _relay_daemon(daemon) -> Any:
+    d = daemon(
+        [
+            {
+                "method": "thread/realtime/sdp",
+                "params": {"threadId": RELAY, "sdp": ANSWER},
+            }
+        ]
+    )
+    d.start_id = RELAY
+    return d
+
+
+async def test_a_bot_stop_says_goodbye_a_new_call_doesnt(
+    daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopping the relay leaves the phone's voice up: unwarned, it went on
+    saying «let me check» with no agent behind it."""
+    monkeypatch.setattr(codex_voice, "_relay_calls", set())
+    monkeypatch.setattr(codex_voice, "_relay_by_key", {})
+    monkeypatch.setattr(codex_voice, "FAREWELL_SEC", 0)
+    first = _relay_daemon(daemon)
+    await _start_relay(AsyncMock(), key="@6")
+    second = _relay_daemon(daemon)
+    await _start_relay(AsyncMock(), key="@6")  # that phone moved on
+    assert "thread/realtime/stop" in first.methods()
+    assert "thread/realtime/appendText" not in first.methods()
+    await codex_voice.shutdown()
+    methods = second.methods()
+    bye = next(
+        m for m in second.sent if m.get("method") == "thread/realtime/appendText"
+    )
+    assert bye["params"]["threadId"] == RELAY and "restarting" in bye["params"]["text"]
+    assert methods.index("thread/realtime/appendText") < methods.index(
+        "thread/realtime/stop"
+    )
+
+
+async def test_the_time_cap_says_goodbye_too(
+    daemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codex_voice, "_relay_calls", set())
+    monkeypatch.setattr(codex_voice, "FAREWELL_SEC", 0)
+    monkeypatch.setattr(codex_voice, "RELAY_CALL_MAX_SEC", 0.2)
+    d = _relay_daemon(daemon)
+    await _start_relay(AsyncMock())
+    await _until(lambda: d.closed, "the capped call closed")
+    methods = d.methods()
+    bye = next(m for m in d.sent if m.get("method") == "thread/realtime/appendText")
+    assert "two-hour" in bye["params"]["text"]
+    assert methods.index("thread/realtime/appendText") < methods.index(
+        "thread/realtime/stop"
+    )
