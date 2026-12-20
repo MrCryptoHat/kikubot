@@ -295,19 +295,36 @@ async def start_relay_call(
     note: str,
     ask: Callable[[str, Progress], Awaitable[str]],
     model: str = "",
+    memory: str = "",
+    on_up: Callable[[Progress], None] | None = None,
+    on_down: Callable[[Progress], None] | None = None,
 ) -> str:
     """Start a call on a fresh relay thread; return the answer SDP.
 
     Every request the voice hands over reaches ``ask`` (the user's words) and
     its return goes back to the voice. What ``ask`` passes to its ``Progress``
     meanwhile reaches the voice as context: it can tell the user what the
-    agent is doing, though it doesn't speak up by itself. The connection stays open in the
+    agent is doing, though it doesn't speak up by itself. ``memory`` follows
+    ``note`` among the voice's opening items, in place of Codex's own startup
+    context: a relay thread has no history of its own, so that context was
+    other sessions' recent work, and the voice answered from it. ``on_up``
+    gets the same feed once the call is up and ``on_down`` when it ends. The connection stays open in the
     background until the call closes. ``cwd`` is the relay's own (empty)
     folder, ``instructions`` its developer instructions. Raises
     ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
     """
     return await _locked(
-        lambda: _relay(codex_bin, offer_sdp, cwd, instructions, note, ask, model)
+        lambda: _relay(
+            codex_bin,
+            offer_sdp,
+            cwd,
+            instructions,
+            [note, memory],
+            ask,
+            model,
+            on_up,
+            on_down,
+        )
     )
 
 
@@ -348,12 +365,18 @@ def _pick_thread(
 
 
 async def _attach(
-    srv: _AppServer, target: str, offer_sdp: str, note: str | None
+    srv: _AppServer,
+    target: str,
+    offer_sdp: str,
+    notes: list[str],
+    *,
+    startup_context: bool = True,
 ) -> str:
     """``thread/realtime/start`` on ``target``; the answer SDP Codex sends back.
 
-    A start that never reached an answer is stopped, so no half-started call
-    stays on the thread.
+    ``notes`` open the voice model's history as developer items. A start that
+    never reached an answer is stopped, so no half-started call stays on the
+    thread.
     """
     start: dict[str, Any] = {
         "threadId": target,
@@ -362,8 +385,11 @@ async def _attach(
         "voiceSessionId": str(uuid.uuid4()).upper(),
         "transport": {"type": "webrtc", "sdp": offer_sdp},
     }
-    if note:
-        start["initialItems"] = [{"role": "developer", "text": note}]
+    items = [{"role": "developer", "text": n} for n in notes if n]
+    if items:
+        start["initialItems"] = items
+    if not startup_context:
+        start["includeStartupContext"] = False
     started = False
     try:
         await srv.call("thread/realtime/start", start)
@@ -426,7 +452,7 @@ async def _direct(
         thread = _pick_thread(threads, cwd, thread_id)
         if thread is None:
             raise VoiceError("no_agent", f"no live Codex thread in {cwd}")
-        sdp = await _attach(srv, str(thread["id"]), offer_sdp, note)
+        sdp = await _attach(srv, str(thread["id"]), offer_sdp, [note or ""])
         answered = True
         return sdp
     except asyncio.CancelledError:  # the overall timeout
@@ -448,9 +474,11 @@ async def _relay(
     offer_sdp: str,
     cwd: str,
     instructions: str,
-    note: str,
+    notes: list[str],
     ask: Callable[[str, Progress], Awaitable[str]],
     model: str,
+    on_up: Callable[[Progress], None] | None,
+    on_down: Callable[[Progress], None] | None,
 ) -> str:
     relay_id = ""
 
@@ -461,7 +489,7 @@ async def _relay(
                 {
                     "threadId": relay_id,
                     "role": "developer",
-                    "text": f"[BACKEND] The agent, still working: {text}",
+                    "text": f"[BACKEND] The agent wrote in its topic: {text}",
                 },
             )
         except VoiceError as e:
@@ -501,8 +529,11 @@ async def _relay(
         relay_id = str((started.get("thread") or {}).get("id") or "")
         if not relay_id:
             raise VoiceError("failed", "thread/start returned no thread id")
-        sdp = await _attach(srv, relay_id, offer_sdp, note)
-        task = asyncio.create_task(_hold(srv, relay_id))
+        sdp = await _attach(srv, relay_id, offer_sdp, notes, startup_context=False)
+        if on_up is not None:
+            on_up(progress)
+        down = (lambda: on_down(progress)) if on_down is not None else None
+        task = asyncio.create_task(_hold(srv, relay_id, down))
         _relay_calls.add(task)
         task.add_done_callback(_relay_calls.discard)
         handed_over = True
@@ -534,7 +565,9 @@ async def _archive(srv: _AppServer, relay_id: str) -> None:
         logger.info("voice: relay thread %s not archived: %s", relay_id, e)
 
 
-async def _hold(srv: _AppServer, relay_id: str) -> None:
+async def _hold(
+    srv: _AppServer, relay_id: str, ended: Callable[[], object] | None = None
+) -> None:
     """Keep a relay call's connection until Codex reports the call closed."""
     t0 = time.monotonic()
     loop = asyncio.get_running_loop()
@@ -566,6 +599,8 @@ async def _hold(srv: _AppServer, relay_id: str) -> None:
             except Exception:
                 pass
     finally:
+        if ended is not None:
+            ended()
         await _archive(srv, relay_id)
         await srv.close()
         logger.info(

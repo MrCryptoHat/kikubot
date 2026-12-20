@@ -793,6 +793,15 @@ class AgentRuntime(abc.ABC):
         """
         return None
 
+    def turn_final_text(self, transcript_tail: str) -> str | None:
+        """The text the latest turn ended with, read from the transcript.
+
+        ``None``: not known here; the caller takes the last text the monitor
+        delivered. Read straight from the file, a voice call needn't wait a
+        monitor poll for it.
+        """
+        return None
+
     def unsent_in_composer(self, pane_text: str, sent: str) -> bool:
         """True iff typed ``sent`` still sits unsubmitted in the input box.
 
@@ -858,6 +867,36 @@ class ClaudeRuntime(AgentRuntime):
                 stop = message.get("stop_reason") if isinstance(message, dict) else None
                 return stop == "end_turn"
         return False
+
+    def turn_final_text(self, transcript_tail: str) -> str | None:
+        # The text blocks after the turn's last `user` entry (its prompt or a
+        # tool result). Claude Code writes each block of a message as its own
+        # entry, so the reply's text may span several.
+        texts: list[str] = []
+        for line in reversed(transcript_tail.splitlines()):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            kind = entry.get("type")
+            if kind == "user":
+                break
+            if kind != "assistant":
+                continue
+            message = entry.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            for block in reversed(content if isinstance(content, list) else []):
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "text"
+                    and str(block.get("text") or "").strip()
+                ):
+                    texts.append(str(block["text"]).strip())
+        return "\n\n".join(reversed(texts)) or None
 
     # Claude Code offers the full panel — this is the historical baseline.
     panel_actions = frozenset(

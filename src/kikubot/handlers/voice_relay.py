@@ -10,6 +10,11 @@ is the answer. All of them reach the topic as usual. The request itself is
 posted silently in the topic, so the topic keeps the whole conversation: the
 marked prompt is never shown there.
 
+The voice starts the call knowing the topic's recent conversation
+(:func:`recent_history`) and gets each text the agent writes during the call
+(:func:`watch`), so it answers what that already settles by itself and only
+the rest waits on the agent.
+
 Turn start is the marked prompt reaching the transcript (it may wait behind a
 running turn). Turn end is the runtime's own mark in the transcript
 (``AgentRuntime.turn_ended``), read after the transcript has been still for
@@ -32,6 +37,7 @@ from typing import TYPE_CHECKING
 from ..codex_voice import Progress
 from ..i18n import tr
 from ..config import config
+from .quiet_turn import QUIET_TURN_MARKER
 from ..inject.core import sanitize_inject_text
 from ..runtimes import get_runtime
 from ..session import session_manager
@@ -58,6 +64,11 @@ _NEEDLE_CHARS = 80
 # How much of the transcript's end is read for the turn's end mark: one
 # entry with a big tool result can be most of it.
 _TAIL_BYTES = 1024 * 1024
+# The topic's recent conversation the voice starts with. Codex caps a call's
+# opening items at about 8k tokens, the note included.
+HISTORY_CHARS = 10000
+_HISTORY_MESSAGE_CHARS = 1500
+_HISTORY_TAIL_BYTES = 2 * 1024 * 1024
 
 
 @dataclass
@@ -70,6 +81,19 @@ class _Ask:
 
 # binding -> the request in flight there (one at a time per agent).
 _asks: dict[str, _Ask] = {}
+# binding -> the voice of a call on it, for the agent's texts outside a request.
+_watchers: dict[str, Progress] = {}
+_pushes: set[asyncio.Future[None]] = set()
+
+
+def watch(wid: str, push: Progress) -> None:
+    """A call is up on ``wid``: pass every text the agent writes to its voice."""
+    _watchers[wid] = push
+
+
+def unwatch(wid: str, push: Progress) -> None:
+    if _watchers.get(wid) is push:
+        del _watchers[wid]
 
 
 def _squash(text: str) -> str:
@@ -95,7 +119,49 @@ def observe(wid: str, msg: "NewMessage") -> bool:
             and msg.text.strip()
         ):
             ask.texts.append(msg.text.strip())
+    push = _watchers.get(wid)
+    if (
+        push is not None
+        and ask is None  # within a request its own texts go on as interim
+        and msg.role == "assistant"
+        and msg.content_type == "text"
+        and msg.text.strip()
+    ):
+        task = asyncio.ensure_future(push(msg.text.strip()[:MAX_ANSWER_CHARS]))
+        _pushes.add(task)
+        task.add_done_callback(_pushes.discard)
     return msg.role == "user" and is_voice_prompt(msg.text)
+
+
+async def recent_history(wid: str) -> str:
+    """The topic's latest exchanges, oldest first, for the voice's memory."""
+    path = session_manager.resolve_session_file_for_window(wid)
+    start = 0
+    if path is not None:
+        try:
+            start = max(path.stat().st_size - _HISTORY_TAIL_BYTES, 0)
+        except OSError:
+            return ""
+    messages, _ = await session_manager.get_recent_messages(wid, start_byte=start)
+    lines: list[str] = []
+    total = 0
+    for m in reversed(messages):
+        text = str(m.get("text") or "").strip()
+        if m.get("content_type") != "text" or not text:
+            continue
+        user = m.get("role") == "user"
+        if user and text.startswith(QUIET_TURN_MARKER):
+            continue  # a wake-up the user never saw
+        if user and is_voice_prompt(text):
+            text = text.lstrip()[len(VOICE_MARKER) :].strip()
+        if len(text) > _HISTORY_MESSAGE_CHARS:
+            text = text[:_HISTORY_MESSAGE_CHARS] + "…"
+        line = f"{'User' if user else 'Agent'}: {text}"
+        if total + len(line) > HISTORY_CHARS:
+            break
+        lines.append(line)
+        total += len(line)
+    return "\n\n".join(reversed(lines))
 
 
 def relay_instructions(agent: str) -> str:
@@ -118,14 +184,27 @@ def voice_note(agent: str, host: str, folder: str) -> str:
         f"You are the voice of the Claude Code agent «{agent}», which runs on the"
         f" machine «{host}» in {folder}. The backend passes each request to that"
         " agent and returns its answer; its work also shows in its Telegram topic."
-        " You know nothing of that work yourself, and anything in your startup"
-        " context may be another session's. So every question and request goes"
-        " to the backend, about the agent, the project, plans, what to test or"
-        ' what it did, except a greeting or "can you hear me". Then wait for'
-        " the backend's answer and retell it: while waiting say at most that"
-        " you are asking, and never answer from your own guess, even if it"
-        " seems obvious. Keep answers short and never read out code, tables or"
-        " long lists."
+        " Your memory is the next item: the topic's recent conversation. Every"
+        " text the agent writes during the call reaches you as a [BACKEND] item."
+        " Answer by yourself only small talk and what that memory already"
+        " settles: what was done, decided or planned as of its last messages."
+        " Everything else goes to the backend: any task, the current state of"
+        " files, code or the machine, and anything the memory doesn't settle."
+        " Never guess past it. While the backend works, say at most that you are"
+        " asking, and retell its answer when it comes. Keep answers short and"
+        " never read out code, tables or long lists."
+    )
+
+
+def voice_memory(history: str) -> str:
+    """The note's companion item: the topic's recent conversation."""
+    if not history:
+        return "The topic has no conversation yet."
+    return (
+        "The agent's Telegram topic, latest messages, oldest first."
+        " «User» is the person you talk to, «Agent» the agent you speak for."
+        " It is background for your answers: don't read it out or carry it"
+        " on, and wait for the user to speak first.\n\n" + history
     )
 
 
@@ -148,9 +227,10 @@ def _read_tail(path: Path) -> tuple[int, str]:
 
 
 async def _turn_ended(
-    wid: str, seen: dict[Path, tuple[int, bool | None]]
-) -> bool | None:
-    """The runtime's own end-of-turn mark in the transcript; None: no mark to go by.
+    wid: str, seen: dict[Path, tuple[int, bool | None, str | None]]
+) -> tuple[bool | None, str | None]:
+    """The runtime's end-of-turn mark in the transcript, and the text the turn
+    ended with; ``(None, None)``: no mark to go by.
 
     Read again only once the file has grown (``seen`` holds the last size and
     verdict per file): a long turn is polled every half second.
@@ -158,17 +238,18 @@ async def _turn_ended(
     rt = get_runtime(session_manager.window_runtime(wid))
     path = session_manager.resolve_session_file_for_window(wid)
     if path is None:
-        return None
+        return None, None
     try:
         size = path.stat().st_size
         if path in seen and seen[path][0] == size:
-            return seen[path][1]
+            return seen[path][1], seen[path][2]
         size, tail = await asyncio.to_thread(_read_tail, path)
     except OSError:
-        return None
+        return None, None
     verdict = rt.turn_ended(tail)
-    seen[path] = (size, verdict)
-    return verdict
+    final = rt.turn_final_text(tail) if verdict else None
+    seen[path] = (size, verdict, final)
+    return verdict, final
 
 
 async def _wait_turn(wid: str, ask: _Ask, progress: Progress | None) -> str:
@@ -176,7 +257,7 @@ async def _wait_turn(wid: str, ask: _Ask, progress: Progress | None) -> str:
     deadline = loop.time() + ASK_TIMEOUT_SEC
     passed = 0  # texts already passed on as interim
     ended_at: float | None = None  # when the transcript first showed the end
-    seen: dict[Path, tuple[int, bool | None]] = {}
+    seen: dict[Path, tuple[int, bool | None, str | None]] = {}
     while loop.time() < deadline:
         await asyncio.sleep(POLL_SEC)
         if progress is not None:
@@ -189,7 +270,10 @@ async def _wait_turn(wid: str, ask: _Ask, progress: Progress | None) -> str:
         pane = await session_manager.capture_pane(wid) if settled else None
         if pane and is_interactive_ui(pane):
             return _answer(ask, "The agent now waits for a decision in its topic.")
-        ended = await _turn_ended(wid, seen)
+        ended, final = await _turn_ended(wid, seen)
+        if ended and final:  # straight from the transcript: no monitor poll
+            ask.texts = [*ask.texts[:passed], final]
+            return _answer(ask, "")
         if ended is None:  # no mark in this runtime's transcript: the pane
             if settled and not session_manager.is_agent_working(wid, pane):
                 return _answer(ask, "")

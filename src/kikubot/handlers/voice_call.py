@@ -200,8 +200,13 @@ async def _start(
                 cwd=str(relay_dir),
                 instructions=voice_relay.relay_instructions(name),
                 note=voice_relay.voice_note(name, config.host_name, folder),
+                memory=voice_relay.voice_memory(
+                    await voice_relay.recent_history(binding)
+                ),
                 ask=ask,
                 model=config.voice_relay_model,
+                on_up=lambda push: voice_relay.watch(binding, push),
+                on_down=lambda push: voice_relay.unwatch(binding, push),
             )
         else:
             return _failed("no_voice")

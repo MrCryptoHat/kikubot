@@ -221,6 +221,9 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     monkeypatch.setattr(codex_voice, "start_relay_call", fake_relay)
     ask = AsyncMock(return_value="all green")
     monkeypatch.setattr(voice_call.voice_relay, "ask", ask)
+    monkeypatch.setattr(
+        voice_call.voice_relay, "recent_history", AsyncMock(return_value="User: hi")
+    )
     bot = object()
     await _send(_pack(), thread=43, bot=bot)
     await _settle()
@@ -235,6 +238,12 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     assert (
         "«@6»" in r["instructions"] and "«box»" in r["note"] and "/w/other" in r["note"]
     )
+    assert r["memory"].endswith("User: hi")
+    push = AsyncMock()
+    r["on_up"](push)  # the call is up: the agent's texts go to its voice
+    assert voice_call.voice_relay._watchers["@6"] is push
+    r["on_down"](push)
+    assert "@6" not in voice_call.voice_relay._watchers
     # The relay's requests reach this topic's own agent.
     progress = AsyncMock()
     assert await r["ask"]("status?", progress) == "all green"

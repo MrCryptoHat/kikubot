@@ -218,3 +218,78 @@ async def test_the_transcripts_end_mark_decides_not_the_pane(
         f.write(_assistant("end_turn") + _entry("system", subtype="turn_duration"))
     voice_relay.observe(WID, _m("All green."))
     assert await asyncio.wait_for(task, 2) == "All green."
+
+
+def _assistant_text(text: str, stop: str = "end_turn") -> str:
+    return _entry(
+        "assistant",
+        message={"stop_reason": stop, "content": [{"type": "text", "text": text}]},
+    )
+
+
+def test_claude_reads_the_turns_last_text() -> None:
+    tail = (
+        _entry("user")
+        + _assistant_text("Reading the plan…", "tool_use")
+        + _entry("user")  # the tool's result
+        + _assistant_text("Two items left:")
+        + _assistant_text("docs and tests.")
+        + _entry("system", subtype="turn_duration")
+    )
+    claude = get_runtime("claude")
+    assert claude.turn_final_text(tail) == "Two items left:\n\ndocs and tests."
+    assert claude.turn_final_text(_entry("user")) is None
+
+
+async def test_the_answer_comes_straight_from_the_transcript(agent, tmp_path) -> None:
+    # The monitor hasn't passed the last text on yet; the transcript has it.
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text(_entry("user"))
+    agent.sm.resolve_session_file_for_window.return_value = transcript
+    task = asyncio.create_task(voice_relay.ask(MagicMock(), 1, 42, WID, "status?"))
+    await _turn(_m("(voice call) status?", role="user"))
+    with transcript.open("a") as f:
+        f.write(
+            _assistant_text("All green.") + _entry("system", subtype="turn_duration")
+        )
+    assert await asyncio.wait_for(task, 1) == "All green."
+
+
+async def test_texts_outside_a_request_reach_the_voice(agent) -> None:
+    push = AsyncMock()
+    voice_relay.watch(WID, push)
+    try:
+        voice_relay.observe(WID, _m("Deployed."))
+        voice_relay.observe(WID, _m("(voice call) hi", role="user"))
+        await asyncio.sleep(0)
+        push.assert_awaited_once_with("Deployed.")
+        # Within a request, its own texts go on as interim instead.
+        voice_relay._asks[WID] = voice_relay._Ask(needle="x")
+        voice_relay.observe(WID, _m("Working on it."))
+        await asyncio.sleep(0)
+        assert push.await_count == 1
+    finally:
+        voice_relay.unwatch(WID, push)
+    assert WID not in voice_relay._watchers
+
+
+async def test_the_voice_starts_with_the_topics_recent_conversation(agent) -> None:
+    agent.sm.get_recent_messages = AsyncMock(
+        return_value=(
+            [
+                {"role": "user", "text": "(quiet turn) mail", "content_type": "text"},
+                {"role": "user", "text": "fix the panel", "content_type": "text"},
+                {"role": "assistant", "text": "Bash(ls)", "content_type": "tool_use"},
+                {"role": "assistant", "text": "Fixed.", "content_type": "text"},
+                {
+                    "role": "user",
+                    "text": "(voice call) and now?",
+                    "content_type": "text",
+                },
+            ],
+            5,
+        )
+    )
+    history = await voice_relay.recent_history(WID)
+    assert history == "User: fix the panel\n\nAgent: Fixed.\n\nUser: and now?"
+    assert voice_relay.voice_memory(history).endswith(history)

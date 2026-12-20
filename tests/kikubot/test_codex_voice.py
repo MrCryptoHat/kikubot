@@ -244,7 +244,7 @@ def relay(daemon, monkeypatch: pytest.MonkeyPatch):
     return d
 
 
-async def _start_relay(ask) -> str:
+async def _start_relay(ask, **kw) -> str:
     return await codex_voice.start_relay_call(
         "codex",
         OFFER,
@@ -253,6 +253,7 @@ async def _start_relay(ask) -> str:
         note="voice of X",
         ask=ask,
         model="small",
+        **kw,
     )
 
 
@@ -265,7 +266,15 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
         await progress("reading the plan")
         return "two items left"
 
-    assert await _start_relay(ask) == ANSWER
+    feeds: list[tuple[str, object]] = []
+    sdp = await _start_relay(
+        ask,
+        memory="User: hi",
+        on_up=lambda push: feeds.append(("up", push)),
+        on_down=lambda push: feeds.append(("down", push)),
+    )
+    assert sdp == ANSWER
+    assert [kind for kind, _ in feeds] == ["up"]
     start = next(m for m in d.sent if m.get("method") == "thread/start")["params"]
     assert start["dynamicTools"][0]["name"] == "ask_agent"
     assert (start["sandbox"], start["approvalPolicy"]) == ("read-only", "never")
@@ -273,7 +282,12 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
     assert start["developerInstructions"] == "pass words on"
     rt = next(m for m in d.sent if m.get("method") == "thread/realtime/start")["params"]
     assert rt["threadId"] == RELAY
-    assert rt["initialItems"] == [{"role": "developer", "text": "voice of X"}]
+    assert rt["initialItems"] == [
+        {"role": "developer", "text": "voice of X"},
+        {"role": "developer", "text": "User: hi"},
+    ]
+    # A relay thread's own startup context would be other sessions' work.
+    assert rt["includeStartupContext"] is False
     assert len(codex_voice._relay_calls) == 1 and not d.closed  # held for the call
 
     call = {"threadId": RELAY, "turnId": "t", "callId": "c", "tool": "ask_agent"}
@@ -301,6 +315,8 @@ async def test_a_relay_call_serves_the_agent_then_closes_on_hang_up(relay) -> No
     await d.inbox.put(json.dumps(closed))
     await _until(lambda: not codex_voice._relay_calls, "the relay call to end")
     assert "thread/archive" in d.methods() and d.closed
+    assert [kind for kind, _ in feeds] == ["up", "down"]
+    assert feeds[0][1] is feeds[1][1]
 
 
 async def test_a_relay_refuses_other_threads_and_tools(relay) -> None:
