@@ -133,6 +133,7 @@ async def test_answer_comes_back_from_the_sdp_notification(daemon) -> None:
     assert start["params"]["threadId"] == THREAD
     assert start["params"]["transport"] == {"type": "webrtc", "sdp": OFFER}
     assert start["params"]["version"] == "v3"
+    assert "initialItems" not in start["params"]
     init = next(m for m in d.sent if m.get("method") == "initialize")
     assert init["params"]["capabilities"] == {"experimentalApi": True}
     assert "thread/realtime/stop" not in d.methods()  # the call stays up
@@ -146,6 +147,15 @@ async def test_another_threads_answer_is_not_ours(daemon) -> None:
     }
     daemon([other, _note("thread/realtime/sdp", sdp=ANSWER)])
     assert await start_call("codex", "/w/a", OFFER, THREAD) == ANSWER
+
+
+async def test_a_note_opens_the_voice_models_history(daemon) -> None:
+    d = daemon([_note("thread/realtime/sdp", sdp=ANSWER)])
+    await start_call("codex", "/w/a", OFFER, THREAD, note="You are the voice of X.")
+    start = next(m for m in d.sent if m.get("method") == "thread/realtime/start")
+    assert start["params"]["initialItems"] == [
+        {"role": "developer", "text": "You are the voice of X."}
+    ]
 
 
 async def test_an_error_followed_by_the_answer_still_connects(daemon) -> None:

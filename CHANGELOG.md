@@ -16,11 +16,12 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   their own screen — [docs/agent-status-format.md](docs/agent-status-format.md).
   A docker agent signed in to the host's account shows them too, once
   `DOCKER_AGENT_<NAME>_HOST_ACCOUNT=true` says so.
-- **Talk to a Codex agent by voice** from a client app: the phone sends a
-  WebRTC offer to the topic, the bot attaches it to the topic's live Codex
-  session and returns the answer through an inline query. Audio then goes
-  between the phone and OpenAI on the ChatGPT plan Codex is signed in with —
-  [docs/voice-format.md](docs/voice-format.md).
+- **Talk to a Codex agent by voice** from a client app. The phone sends a
+  WebRTC offer in pieces through inline queries, and nothing shows in the
+  topic. The bot attaches it to the topic's live Codex session, tells the
+  voice whose agent it speaks for, and returns the answer the same way. Audio
+  then goes between the phone and OpenAI on the ChatGPT plan Codex is signed
+  in with — [docs/voice-format.md](docs/voice-format.md).
 - **Which agents run, per group, in one query:** the inline query
   `sessions <chat_id>` gives the state of every topic in that group with an
   agent, and the machine's name (`KIKUBOT_HOST_NAME`) for apps that count

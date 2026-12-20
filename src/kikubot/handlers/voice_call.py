@@ -1,90 +1,86 @@
-"""Voice calls from a custom client: the phone's offer in a topic, the answer inline.
+"""Voice calls from a custom client: the phone's offer and the answer, both inline.
 
-A document named ``voice-offer.sdp`` in a topic is not material for the agent
-but a request to talk to it by voice. The offer goes to ``codex_voice``; the
-outcome is kept for a minute and read with the inline query
-``voice <chat_id>:<thread_id> <offer message_id>``.
+The phone uploads its WebRTC offer in pieces, each an inline query
+``voice <chat_id>:<thread_id> up <id> <i>/<n> <data>``. Once all n are in,
+the offer goes to ``codex_voice``. The outcome is kept for a minute and read
+with ``voice <chat_id>:<thread_id> <id>`` or with any piece sent again.
 
-Why the two halves differ: an offer (1-6 KB) can't ride an inline query (256
-chars), so it comes as a message; an answer posted back into the topic would
-notify the phone and the watch on every call, mark the topic unread and stay
-in every other client if the caller died mid-start, so it goes inline. Both
-need no public address, so a bot at home behind a router serves calls too.
-Only a runtime with ``voice_calls`` (Codex) takes them. Contract:
-docs/voice-format.md.
+Why nothing goes through the topic: a message there showed on every device,
+notified the phone and the watch on each call, and stayed if the caller died
+mid-start. The offer's ICE candidates (the phone's addresses) would also sit in
+the group's history. An inline query reaches only the bot and needs no public
+address, so a bot at home behind a router serves calls too. Only a runtime
+with ``voice_calls`` (Codex) takes them. Contract: docs/voice-format.md.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
 import time
+import zlib
 from dataclasses import dataclass, field
 
-from telegram import (
-    InlineQuery,
-    InlineQueryResultArticle,
-    InputTextMessageContent,
-    Message,
-    Update,
-)
-from telegram.error import TelegramError
-from telegram.ext import ContextTypes, filters
+from telegram import InlineQuery, InlineQueryResultArticle, InputTextMessageContent
 
 from .. import codex_voice
 from ..config import config
 from ..pane_screen import json_chunks, json_part
 from ..runtimes import get_runtime
 from ..session import session_manager
-from . import effective_user, get_thread_id, is_user_allowed
 
 logger = logging.getLogger(__name__)
 
-VOICE_OFFER_NAME = "voice-offer.sdp"
 ANSWER_ID = "voice.v1.json"
-# A finished answer stays readable this long; the client reads it at once.
+# How long a finished answer stays readable (the client reads it at once).
+# An offer still missing pieces is forgotten this long after its last one.
 ANSWER_KEEP_SEC = 60.0
-# How long one inline query waits for a start in flight before saying
-# `pending`: the bot has only a few seconds to answer an inline query.
+# How long a poll waits before saying `pending` or `no_offer`: first for the
+# offer's first piece, then for the start in flight. The bot has only a few
+# seconds to answer an inline query.
 INLINE_HOLD_SEC = 1.5
 _OFFER_POLL_SEC = 0.05
 # message_text holds 4096 UTF-16 units; past this the SDP goes in parts.
 _ONE_MESSAGE_UNITS = 4000
 _KEEP_MAX = 32
+MAX_PIECES = 16
+# An inline query is at most 256 characters; this leaves room for the rest.
+MAX_PIECE_CHARS = 200
 
-_VOICE = re.compile(r"^\s*voice\s+(-?\d+):(\d+)\s+(\d+)\s*$", re.IGNORECASE)
-
-
-class _VoiceOffer(filters.MessageFilter):
-    def filter(self, message: Message) -> bool:
-        doc = message.document
-        return doc is not None and doc.file_name == VOICE_OFFER_NAME
-
-
-VOICE_OFFER = _VoiceOffer(name="VoiceOffer")
+_PIECE = re.compile(r"^\s*voice\s+(-?\d+):(\d+)\s+up\s+(\S+)\s+(\d+)/(\d+)\s+(\S+)\s*$")
+_POLL = re.compile(r"^\s*voice\s+(-?\d+):(\d+)\s+(\S+)\s*$")
+_OFFER_ID = re.compile(r"[a-z0-9]{10}")
+_BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
 
 
 @dataclass
 class _Offer:
     sender: int
-    thread_id: int | None
-    received: float = field(default_factory=time.monotonic)
+    thread_id: int
+    total: int
+    pieces: dict[int, str] = field(default_factory=dict)
+    touched: float = field(default_factory=time.monotonic)
+    task: asyncio.Task[None] | None = None  # set once every piece is in
     done: asyncio.Event = field(default_factory=asyncio.Event)
     answer: dict[str, object] | None = None
     finished: float = 0.0
 
 
-# (chat_id, offer message_id) -> its call start. Message ids are per chat.
-_offers: dict[tuple[int, int], _Offer] = {}
+# (chat_id, offer id) -> that offer. The phone makes up the id.
+_offers: dict[tuple[int, str], _Offer] = {}
 
 
 def _prune(now: float) -> None:
     stale = [
         k
         for k, o in _offers.items()
-        if o.done.is_set() and now - o.finished > ANSWER_KEEP_SEC
+        if (o.done.is_set() and now - o.finished > ANSWER_KEEP_SEC)
+        or (
+            o.task is None and not o.done.is_set() and now - o.touched > ANSWER_KEEP_SEC
+        )
     ]
     for k in stale:
         del _offers[k]
@@ -96,88 +92,118 @@ def _failed(code: str) -> dict[str, object]:
     return {"v": 1, "ok": False, "error": code}
 
 
-async def _start(user_id: int, thread_id: int | None, message: Message) -> dict:
-    """The final answer for an offer: the call's SDP or what stopped it."""
-    wid = (
-        session_manager.get_window_for_thread(user_id, thread_id)
-        if thread_id is not None
-        else None
+def _finish(offer: _Offer, answer: dict[str, object]) -> None:
+    offer.answer = answer
+    offer.finished = time.monotonic()
+    offer.done.set()
+
+
+def _state(offer: _Offer) -> dict[str, object]:
+    if offer.done.is_set() and offer.answer:
+        return offer.answer
+    return {"v": 1, "state": "pending"}
+
+
+def _assemble(offer: _Offer) -> str | None:
+    """The SDP the pieces spell, or None if it isn't one.
+
+    The pieces are slices of one base64url string (no padding) of the raw
+    deflate of the SDP. The inflate is capped, so a small bomb can't grow
+    past the offer limit.
+    """
+    text = "".join(offer.pieces[i] for i in range(1, offer.total + 1))
+    try:
+        packed = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        inflate = zlib.decompressobj(-15)
+        raw = inflate.decompress(packed, codex_voice.MAX_OFFER_BYTES + 1)
+        if inflate.unconsumed_tail or len(raw) > codex_voice.MAX_OFFER_BYTES:
+            return None
+        sdp = raw.decode()
+    except (ValueError, zlib.error, UnicodeDecodeError):
+        return None
+    return sdp if codex_voice.is_sdp_offer(sdp) else None
+
+
+def _voice_note(binding: str, cwd: str) -> str:
+    """Who the voice speaks for. Codex hands its voice model the thread's
+    recent turns but not this. Asked "are you on the server?", the model
+    answered "I'm a cloud assistant" on its own, and the caller took the call
+    for a fresh session."""
+    return (
+        f"You are the voice of the Codex agent «{session_manager.get_display_name(binding)}»,"
+        f" which runs on the machine «{config.host_name}» in the folder {cwd}."
+        " The user called it from that agent's Telegram topic, and the backend is"
+        " that agent's running session. Questions about yourself, where you run,"
+        " what you are working on or did, and this machine or its files go to the"
+        " backend: never answer them from general knowledge."
     )
-    if wid is None:
+
+
+async def _start(user_id: int, chat_id: int, thread_id: int, offer: str) -> dict:
+    """The final answer for an offer: the call's SDP or what stopped it."""
+    binding = session_manager.get_window_for_thread(user_id, thread_id)
+    # The topic check of inline `status`: the user's OWN agent, in that group.
+    if (
+        binding is None
+        or session_manager.resolve_chat_id(user_id, thread_id) != chat_id
+    ):
         return _failed("no_agent")
-    runtime = get_runtime(session_manager.window_runtime(wid))
-    if session_manager._is_docker_binding(wid) or not runtime.voice_calls:
+    runtime = get_runtime(session_manager.window_runtime(binding))
+    if session_manager._is_docker_binding(binding) or not runtime.voice_calls:
         return _failed("no_voice")
-    state = session_manager.window_states.get(wid)
+    state = session_manager.window_states.get(binding)
     binary = runtime.cli_binary()
     if state is None or not state.cwd or binary is None:
         return _failed("no_agent")
-
-    doc = message.document
-    if doc is None or (doc.file_size or 0) > codex_voice.MAX_OFFER_BYTES:
-        return _failed("bad_offer")
-    try:
-        raw = bytes(await (await doc.get_file()).download_as_bytearray())
-    except TelegramError as e:
-        logger.warning("voice: offer download failed: %s", e)
-        return _failed("failed")
-    try:
-        offer = raw.decode()
-    except UnicodeDecodeError:
-        return _failed("bad_offer")
-    if len(raw) > codex_voice.MAX_OFFER_BYTES or not codex_voice.is_sdp_offer(offer):
-        return _failed("bad_offer")
-
     try:
         sdp = await codex_voice.start_call(
-            binary, state.cwd, offer, thread_id=state.session_id or None
+            binary,
+            state.cwd,
+            offer,
+            thread_id=state.session_id or None,
+            note=_voice_note(binding, state.cwd),
         )
     except codex_voice.VoiceError as e:
         return _failed(e.code)
-    except Exception:  # a protocol change after a Codex update, and the like
-        logger.exception("voice: start failed")
-        return _failed("failed")
     return {"v": 1, "ok": True, "sdp": sdp}
 
 
-async def voice_offer_handler(
-    update: Update, _context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Start the call an offer asks for; nothing is posted to the chat."""
-    message = update.message
-    user = effective_user(update)
-    if message is None or user is None or not is_user_allowed(user.id):
-        return  # a stranger's file: no call, no record
-    raw_sender = update.effective_user
-    sender = config.canonical_user_id(raw_sender.id if raw_sender else user.id)
-    thread_id = get_thread_id(update)
-    # Recorded before the first await: the client asks right after sending.
-    now = time.monotonic()
-    _prune(now)
-    offer = _Offer(sender=sender, thread_id=thread_id)
-    _offers[(message.chat_id, message.message_id)] = offer
+async def _run(offer: _Offer, user_id: int, chat_id: int, sdp: str) -> None:
     try:
-        offer.answer = await _start(user.id, thread_id, message)
-    finally:
-        if offer.answer is None:
-            offer.answer = _failed("failed")
-        offer.finished = time.monotonic()
-        offer.done.set()
+        answer = await _start(user_id, chat_id, offer.thread_id, sdp)
+    except Exception:  # a protocol change after a Codex update, and the like
+        logger.exception("voice: start failed")
+        answer = _failed("failed")
+    _finish(offer, answer)
     logger.info(
-        "voice: offer %s in thread %s: %s after %.1f s",
-        message.message_id,
-        thread_id,
-        "answered" if offer.answer.get("ok") else offer.answer.get("error"),
-        offer.finished - offer.received,
+        "voice: offer in thread %s: %s after %.1f s",
+        offer.thread_id,
+        "answered" if answer.get("ok") else answer.get("error"),
+        offer.finished - offer.touched,
     )
 
 
-def parse_voice_target(query: str) -> tuple[int, int, int] | None:
-    """``voice <chat_id>:<thread_id> <message_id>`` → the three ids."""
-    m = _VOICE.match(query)
+def parse_voice_piece(query: str) -> tuple[int, int, str, int, int, str] | None:
+    """``voice <chat>:<thread> up <id> <i>/<n> <data>`` → its six fields."""
+    m = _PIECE.match(query)
     if m is None:
         return None
-    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return (
+        int(m.group(1)),
+        int(m.group(2)),
+        m.group(3),
+        int(m.group(4)),
+        int(m.group(5)),
+        m.group(6),
+    )
+
+
+def parse_voice_target(query: str) -> tuple[int, int, str] | None:
+    """``voice <chat_id>:<thread_id> <id>`` → the topic and the offer id."""
+    m = _POLL.match(query)
+    if m is None:
+        return None
+    return int(m.group(1)), int(m.group(2)), m.group(3)
 
 
 def voice_messages(answer: dict[str, object]) -> list[tuple[str, str]]:
@@ -194,33 +220,7 @@ def voice_messages(answer: dict[str, object]) -> list[tuple[str, str]]:
     return out
 
 
-async def answer_voice_query(
-    query: InlineQuery, user_id: int, chat_id: int, thread_id: int, message_id: int
-) -> None:
-    """The state of the call an offer asked for: pending, the SDP, or an error."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + INLINE_HOLD_SEC
-    _prune(time.monotonic())
-    key = (chat_id, message_id)
-    # The client learns the offer's id the moment Telegram accepts it, so its
-    # first query can arrive before the offer message does: wait for it.
-    while key not in _offers and loop.time() < deadline:
-        await asyncio.sleep(_OFFER_POLL_SEC)
-    offer = _offers.get(key)
-    if offer is None or offer.sender != user_id or offer.thread_id != thread_id:
-        # Not seen by this bot, someone else's, or forgotten a minute after.
-        answer: dict[str, object] = _failed("no_offer")
-    else:
-        if not offer.done.is_set():
-            try:
-                await asyncio.wait_for(
-                    offer.done.wait(), max(deadline - loop.time(), 0.01)
-                )
-            except asyncio.TimeoutError:
-                pass
-        answer = offer.answer if offer.done.is_set() and offer.answer else {}
-        if not answer:
-            answer = {"v": 1, "state": "pending"}
+async def _reply(query: InlineQuery, answer: dict[str, object]) -> None:
     await query.answer(
         [
             InlineQueryResultArticle(
@@ -231,3 +231,81 @@ async def answer_voice_query(
         cache_time=0,
         is_personal=True,
     )
+
+
+async def answer_voice_piece(
+    query: InlineQuery,
+    user_id: int,
+    chat_id: int,
+    thread_id: int,
+    offer_id: str,
+    index: int,
+    total: int,
+    data: str,
+) -> None:
+    """Take one piece of an offer; start the call once every piece is in.
+
+    Answered at once with the offer's state. The phone sends every piece
+    together and resends the ones not answered within 3 s, so a repeat is
+    no error.
+    """
+    if not (
+        _OFFER_ID.fullmatch(offer_id)
+        and 1 <= index <= total <= MAX_PIECES
+        and len(data) <= MAX_PIECE_CHARS
+        and _BASE64URL.fullmatch(data)
+    ):
+        await _reply(query, _failed("bad_offer"))
+        return
+    now = time.monotonic()
+    _prune(now)
+    key = (chat_id, offer_id)
+    offer = _offers.get(key)
+    if offer is None:
+        offer = _offers[key] = _Offer(sender=user_id, thread_id=thread_id, total=total)
+    elif offer.sender != user_id or offer.thread_id != thread_id:
+        await _reply(query, _failed("no_offer"))  # someone else's id
+        return
+    if offer.task is None and not offer.done.is_set():
+        offer.touched = now
+        if total != offer.total or offer.pieces.get(index, data) != data:
+            # A repeat that differs: the pieces no longer spell one offer.
+            logger.info("voice: offer in thread %s: pieces disagree", thread_id)
+            _finish(offer, _failed("bad_offer"))
+        else:
+            offer.pieces[index] = data
+            if len(offer.pieces) == offer.total:
+                sdp = _assemble(offer)
+                if sdp is None:
+                    logger.info(
+                        "voice: offer in thread %s: not an SDP offer", thread_id
+                    )
+                    _finish(offer, _failed("bad_offer"))
+                else:
+                    offer.task = asyncio.create_task(_run(offer, user_id, chat_id, sdp))
+    await _reply(query, _state(offer))
+
+
+async def answer_voice_query(
+    query: InlineQuery, user_id: int, chat_id: int, thread_id: int, offer_id: str
+) -> None:
+    """The state of the call an offer asked for: pending, the SDP, or an error."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + INLINE_HOLD_SEC
+    _prune(time.monotonic())
+    key = (chat_id, offer_id)
+    # The phone polls right after sending its pieces, so a poll can arrive
+    # before the first of them: wait for it.
+    while key not in _offers and loop.time() < deadline:
+        await asyncio.sleep(_OFFER_POLL_SEC)
+    offer = _offers.get(key)
+    if offer is None or offer.sender != user_id or offer.thread_id != thread_id:
+        # Not seen by this bot, someone else's, or forgotten a minute after.
+        await _reply(query, _failed("no_offer"))
+        return
+    if not offer.done.is_set():
+        try:
+            await asyncio.wait_for(offer.done.wait(), max(deadline - loop.time(), 0.01))
+        except asyncio.TimeoutError:
+            pass
+    await _reply(query, _state(offer))

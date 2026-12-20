@@ -21,9 +21,10 @@ Telegram sends no inline queries before that. Shapes:
   for a client's answer sheet; same topic check. Kind ``widget`` (its
   AskUserQuestion, answered with ``/answer``, handlers/ask_answer.py) or
   ``text`` (a poll it wrote, answered by a message, handlers/poll_buttons.py).
-- ``voice <chat_id>:<thread_id> <message_id>`` — how the voice call asked
-  for by that offer message ended: pending, the answer SDP or an error
-  (handlers/voice_call.py); only for the user who sent the offer.
+- ``voice <chat_id>:<thread_id> up <id> <i>/<n> <data>`` — one piece of a
+  phone's voice-call offer; ``voice <chat_id>:<thread_id> <id>`` — how that
+  call started: pending, the answer SDP or an error (handlers/voice_call.py);
+  only for the user who sent the offer.
 - anything else (``@bot``, ``@bot status``, ``@bot <name>``) — one card per
   agent of the user, filtered by name, for official Telegram.
 
@@ -67,7 +68,12 @@ from ..session import TOPIC_ROLE_MAX_CHARS, session_manager
 from . import effective_user, is_user_allowed, pane_cache
 from .inline_keys import parse_keys_query, run_keys
 from .poll_buttons import open_poll, poll_json, poll_pointer
-from .voice_call import answer_voice_query, parse_voice_target
+from .voice_call import (
+    answer_voice_piece,
+    answer_voice_query,
+    parse_voice_piece,
+    parse_voice_target,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -433,6 +439,10 @@ async def inline_status_handler(
     if ask_target is not None:
         await _answer_ask(query, user.id, *ask_target)
         _note_slow("ask", t0)
+        return
+    voice_piece = parse_voice_piece(query.query)
+    if voice_piece is not None:
+        await answer_voice_piece(query, user.id, *voice_piece)
         return
     voice_target = parse_voice_target(query.query)
     if voice_target is not None:

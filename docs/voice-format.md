@@ -11,36 +11,63 @@ Only Codex sessions take calls: its app-server attaches a call to a thread
 (`thread/realtime/start`, transport `webrtc`, which needs no API key on a
 ChatGPT login). A Claude Code topic answers `no_voice`.
 
-Everything goes through Telegram, so no public address is needed: a bot at
-home behind a router serves calls too. Requires inline mode
+Everything goes through inline queries to the bot, so no public address is
+needed: a bot at home behind a router serves calls too. Nothing is posted in
+the topic. Requires inline mode
 ([agent-status-format.md](agent-status-format.md#turning-it-on)).
 
-## 1. Offer: a document in the topic
+## 1. Offer: inline pieces
 
-Send a **document named `voice-offer.sdp`** to the topic:
+The SDP offer needs:
 
-- the raw SDP offer in UTF-8, starting with `v=0`, at most 64 KB;
 - a mic track and a data channel `oai-events` (the voice model's events:
   `session.started`, `output_transcript.added`, `turn.*`…);
-- no need to wait for ICE gathering: OpenAI's side is ICE-lite with public
+- no wait for ICE gathering: OpenAI's side is ICE-lite with public
   addresses.
 
-Only a user in `ALLOWED_USERS` can start a call. The bot never passes this
-file to the agent and posts nothing in reply. Delete the offer message once
-you have the answer.
+Encode it as the raw deflate of its UTF-8 bytes, then base64url without `=`
+(Python reads it back with
+`zlib.decompress(base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)), -15)`).
+Cut that string into n slices of at most 200 characters, n ≤ 16. A 1.4 KB
+offer deflates to about 650 bytes, which makes 5 pieces. Send each slice as
+an inline query:
+
+```
+voice <chat_id>:<thread_id> up <id> <i>/<n> <data>
+```
+
+- `id` is 10 characters `[a-z0-9]`, made up by the phone for this offer;
+- `i` counts from 1;
+- the bot joins the `data` values in order of `i`.
+
+The unpacked offer must start with `v=0` and be at most 64 KB.
+
+Send every piece at once and resend the ones with no answer within 3 s: a
+repeated piece is no error. Each piece is answered at once with the offer's
+current state (below). A piece with a bad id, `i` or `n`, or `data` that is
+too long or not base64url, gets `bad_offer` and leaves the offer as it was.
+Two pieces that disagree fail the whole offer with `bad_offer`: the same `i`
+with other `data`, or another `n` under the same id. A piece under an id
+that another user or topic holds gets `no_offer`. An offer still missing
+pieces a minute after its last one is forgotten.
+
+Only a user in `ALLOWED_USERS` can start a call, and only in a topic where
+their own agent runs in that `chat_id` (the same check as `status`).
 
 ## 2. Answer: inline query
 
+Once every piece is in, the call starts. Read the outcome with
+
 ```
-voice <chat_id>:<thread_id> <message_id>
+voice <chat_id>:<thread_id> <id>
 ```
 
-`message_id` is the offer message's id; in a supergroup it is the same in the
-client and in the Bot API. Ask right after sending, then every 0.5 s until the
-state is final. Answers are `is_personal`, `cache_time=0`, and only the user
-who sent the offer gets them. A query waits up to 1.5 s, first for the offer
-message itself (your first query may reach the bot before it), then for the
-start in flight, before answering `pending` or `no_offer`.
+Ask right after the pieces, then every 0.5 s until the state is final. A
+repeated piece returns the same state, so it does as well. Answers are
+`is_personal`, `cache_time=0`, and only the user who sent the offer gets
+them. A query waits up to 1.5 s before answering `pending` or `no_offer`:
+first for the offer's first piece (your query may reach the bot before it),
+then for the start in flight.
 
 The result is an article `voice.v1.json`; its `message_text` is one of:
 
@@ -58,10 +85,10 @@ about 1.5 KB and fit one message.
 
 | `error` | Meaning |
 |---|---|
-| `no_offer` | this bot has no such offer from you: another bot serves the group, the ids are wrong, or the answer was forgotten (a minute after it was ready) |
-| `no_agent` | the topic has no live agent session |
+| `no_offer` | this bot has no such offer from you: another bot serves the group, the ids are wrong, or it was forgotten (a minute after the answer was ready, or a minute after the last piece of an offer that never completed) |
+| `no_agent` | the topic has no live agent session of yours in that group |
 | `no_voice` | the topic's agent can't take calls (not Codex) |
-| `bad_offer` | not an SDP offer, or over 64 KB |
+| `bad_offer` | a malformed piece, pieces that disagree, or not an SDP offer of at most 64 KB once unpacked |
 | `busy` | another call is starting; the bot starts one at a time |
 | `timeout` | no answer from Codex within 30 s |
 | `failed` | Codex refused or its protocol changed (the bot's log says which) |
@@ -74,6 +101,12 @@ Codex daemon restarts (Codex updates itself).
 
 The voice has the whole power of that Codex session, with the same sandbox
 and permissions as typing into the topic.
+
+What the voice model knows: Codex gives it the session's recent turns and a
+map of the machine. The bot adds a note on whose voice it is: the agent's
+name, the machine (`KIKUBOT_HOST_NAME`) and the folder. Without the note,
+asked where it runs, the model answered by itself as a generic cloud
+assistant, and the call felt like a fresh session.
 
 ## Notes for maintainers
 

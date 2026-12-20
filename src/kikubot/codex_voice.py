@@ -12,6 +12,11 @@ path moves between versions; the proxy finds it. Sends only read-only lookups,
 ``thread/realtime/start`` and, when a start never reached an answer,
 ``thread/realtime/stop``.
 
+What the voice model knows: Codex hands it the thread's recent turns and a
+map of the machine (its "startup context"). The caller's ``note`` adds whose
+voice it is. Without that, asked where it runs, the model answered by itself
+as a generic cloud assistant.
+
 Transport ``webrtc`` is the one Codex runs on a ChatGPT login; ``websocket``
 needs an API key. The realtime methods are EXPERIMENTAL and Codex updates
 itself: when calls break after an update, diff
@@ -61,13 +66,19 @@ def is_sdp_offer(text: str) -> bool:
 
 
 async def start_call(
-    codex_bin: str, cwd: str, offer_sdp: str, thread_id: str | None = None
+    codex_bin: str,
+    cwd: str,
+    offer_sdp: str,
+    thread_id: str | None = None,
+    note: str | None = None,
 ) -> str:
     """Attach a call to the topic's live Codex thread; return the answer SDP.
 
     ``thread_id`` is the session id kikubot tracks for the window (it IS the
     app-server thread id); ``cwd`` finds the thread when that one isn't
-    loaded. Raises ``VoiceError`` with ``busy``, ``no_agent``, ``timeout`` or
+    loaded. ``note`` opens the voice model's own history as a developer
+    message: Codex gives it the thread's recent turns, not whose voice it is.
+    Raises ``VoiceError`` with ``busy``, ``no_agent``, ``timeout`` or
     ``failed``.
     """
     if _start_lock.locked():
@@ -75,7 +86,7 @@ async def start_call(
     async with _start_lock:
         try:
             return await asyncio.wait_for(
-                _start(codex_bin, cwd, offer_sdp, thread_id), VOICE_TIMEOUT_SEC
+                _start(codex_bin, cwd, offer_sdp, thread_id, note), VOICE_TIMEOUT_SEC
             )
         except asyncio.TimeoutError:
             raise VoiceError("timeout") from None
@@ -120,7 +131,7 @@ def _pick_thread(
 
 
 async def _start(
-    codex_bin: str, cwd: str, offer_sdp: str, thread_id: str | None
+    codex_bin: str, cwd: str, offer_sdp: str, thread_id: str | None, note: str | None
 ) -> str:
     ours, theirs = socket.socketpair()
     proc: asyncio.subprocess.Process | None = None
@@ -192,16 +203,16 @@ async def _start(
             raise VoiceError("no_agent", f"no live Codex thread in {cwd}")
         target = str(thread["id"])
 
-        await call(
-            "thread/realtime/start",
-            {
-                "threadId": target,
-                "outputModality": "audio",
-                "version": "v3",
-                "voiceSessionId": str(uuid.uuid4()).upper(),
-                "transport": {"type": "webrtc", "sdp": offer_sdp},
-            },
-        )
+        start: dict[str, Any] = {
+            "threadId": target,
+            "outputModality": "audio",
+            "version": "v3",  # initialItems need v3
+            "voiceSessionId": str(uuid.uuid4()).upper(),
+            "transport": {"type": "webrtc", "sdp": offer_sdp},
+        }
+        if note:
+            start["initialItems"] = [{"role": "developer", "text": note}]
+        await call("thread/realtime/start", start)
         started = True
         failure: str | None = None
         fail_at: float | None = None

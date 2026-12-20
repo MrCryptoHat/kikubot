@@ -57,7 +57,6 @@ from .handlers.delivery import (
     report_delivery_failure,
 )
 from .handlers.callbacks import callback_handler
-from .handlers.voice_call import VOICE_OFFER, voice_offer_handler
 from .handlers import inbound_order, poll_buttons
 from .handlers.ask_answer import answer_command
 from .handlers.ask_answer import error_text as ask_error_text
@@ -1628,8 +1627,6 @@ def create_bot() -> Application:
         MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler)
     )
     application.add_handler(MessageHandler(filters.PHOTO, photo_handler))
-    # A client's voice-call offer is a document too, but never the agent's.
-    application.add_handler(MessageHandler(VOICE_OFFER, voice_offer_handler))
     # An audio file (.m4a, .mp3) is a file to the agent, not a voice note.
     application.add_handler(
         MessageHandler(filters.Document.ALL | filters.AUDIO, document_handler)
