@@ -406,7 +406,7 @@ def test_voice_flag_says_whether_a_call_goes_through(
     env.sm.runtime = runtime
     data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
     if binding == "@5":
-        assert data.get("voice", False) is voice
+        assert data["voice"] is voice  # false is sent too, never left out
 
 
 def test_model_without_aliases_opens_the_cli_picker(env):

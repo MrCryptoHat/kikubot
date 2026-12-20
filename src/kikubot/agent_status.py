@@ -325,8 +325,9 @@ class AgentStatus:
             out["model_running"] = self.model_running
         if self.branch:
             out["branch"] = self.branch
-        if self.voice:
-            out["voice"] = True
+        # Always sent: a client takes a missing field for a bot from before
+        # voice calls and falls back to guessing by runtime.
+        out["voice"] = bool(self.voice)
         ctx = {
             k: v
             for k, v in (
