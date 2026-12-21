@@ -826,8 +826,11 @@ def parse_login_code(pane_text: str) -> str | None:
 
 # ── Status line parsing ─────────────────────────────────────────────────
 
-# Spinner characters Claude Code uses in its status line
-STATUS_SPINNERS = frozenset(["·", "✻", "✽", "✶", "✳", "✢"])
+# Spinner characters Claude Code uses in its status line. ``*`` is one of its
+# frames too (2.1.353, verified live): missing it read ~40 % of a busy pane's
+# captures as idle. It counts only followed by a space, unlike the others —
+# a bare ``*`` opens markdown.
+STATUS_SPINNERS = frozenset(["·", "✻", "✽", "✶", "✳", "✢", "*"])
 
 # Tells the *active-turn* status line from the *completed-turn* marker.
 # Both sit on the line directly above the chrome separator and both start
@@ -851,6 +854,15 @@ _DONE_FORM_RE = re.compile(r"^\s*\w+ for \d", re.UNICODE)
 # would be an unusual transient and skipping its wake is the safe direction.
 _LIVE_COUNTER_RE = re.compile(r"\(\d[\w\s]*·")
 _INTERRUPT_HINT_RE = re.compile(r"esc to interrupt", re.IGNORECASE)
+# Live forms with no counter (Claude Code 2.1.353, verified live), all of
+# which used to read as idle: a phrase ending in «…» before any «(» or «·» —
+# a turn's first second («Coalescing…»), hooks («Mulling… (running
+# UserPromptSubmit hooks… 1/2 · 3s)»), «Compacting conversation… (8s)» — and
+# the API retry lines, which can last minutes: «Waiting for API response ·
+# will retry in 4m 7s · check your network», «529 Overloaded · retrying in 5s
+# · attempt 5/10». The done form has neither.
+_ELLIPSIS_FORM_RE = re.compile(r"^[^(·]*…")
+_RETRY_FORM_RE = re.compile(r"\bretry(?:ing)? in \d", re.IGNORECASE)
 
 
 def _is_chrome_separator(stripped: str) -> bool:
@@ -1054,7 +1066,7 @@ def parse_status_line(pane_text: str) -> str | None:
         line = lines[i].strip()
         if not line or line.startswith("⎿"):
             continue
-        if line[0] in STATUS_SPINNERS:
+        if line[0] in STATUS_SPINNERS and (line[0] != "*" or line[1:2] == " "):
             return line[1:].strip()
         # First real line above the separator isn't a spinner → no status
         return None
@@ -1069,26 +1081,52 @@ def is_claude_working(pane_text: str) -> bool:
     and then distinguishes the active-turn form from the lingering
     completed-turn marker:
 
+      - the footer under the input box says "esc to interrupt"           → True
+        (where 2.1.353 puts the hint when the footer has room for it)
       - no status line above the separator (idle prompt, or no chrome) → False
       - "<Verb>ed for <duration>" (done marker, "Cooked for 12s")       → False
       - contains "esc to interrupt", or a running "(Ns · …" counter
         (also covers extended-thinking turns that show the counter but
         not the interrupt hint)                                          → True
+      - a counter-less live form: "Verb…" / "Compacting conversation…"
+        or an API retry line ("retrying in 5s · attempt 5/10")           → True
       - any other status-line text we don't recognise                    → False
 
     Use this — not ``parse_status_line() is not None`` — to decide "is
     the agent free to receive input"; ``parse_status_line`` also matches
     the done marker, which is the bug this function exists to avoid.
     """
+    if _footer_says_busy(pane_text):
+        return True
     status = parse_status_line(pane_text)
     if status is None:
         return False
     if _DONE_FORM_RE.match(status):
         return False
-    if _INTERRUPT_HINT_RE.search(status) or _LIVE_COUNTER_RE.search(status):
+    if (
+        _INTERRUPT_HINT_RE.search(status)
+        or _LIVE_COUNTER_RE.search(status)
+        or _ELLIPSIS_FORM_RE.match(status)
+        or _RETRY_FORM_RE.search(status)
+    ):
         return True
     _warn_unrecognized_status(status)
     return False
+
+
+def _footer_says_busy(pane_text: str) -> bool:
+    """Whether the footer below the input box carries "esc to interrupt".
+
+    Below the LAST chrome separator only: that is Claude Code's own footer
+    («⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt»), which a
+    transcript can't reach. It drops the hint when the footer is full
+    («· 4 shells, 1 monitor»), so this only ever adds a True.
+    """
+    tail = pane_text.split("\n")[-12:]
+    seps = [i for i, line in enumerate(tail) if _is_chrome_separator(line.strip())]
+    if len(seps) < 2:  # the input box's top AND bottom border
+        return False
+    return any(_INTERRUPT_HINT_RE.search(line) for line in tail[seps[-1] + 1 :])
 
 
 # Codex status line: "• Working (4s • esc to interrupt)" / "◦ Thinking (12s • esc
@@ -1100,8 +1138,17 @@ def is_claude_working(pane_text: str) -> bool:
 # "esc to interrupt", which appears in prose / tool output — see is_claude_working)
 # keeps it from false-firing; the spinner glyph (• U+2022 / ◦ U+25E6, alternating
 # animation frames) and the verb vary, so neither is required. The counter
-# separator is a bullet "•" here, but "·"/"∙" are allowed for resilience.
-_CODEX_WORKING_RE = re.compile(r"\(\d+\s*s\s*[•·∙]\s*esc to interrupt\)", re.IGNORECASE)
+# separator is a bullet "•" here ("∙" allowed for resilience; "·" is Claude's).
+# Past a minute the counter reads «(1m 2s • esc to interrupt)» (0.179,
+# verified live): a seconds-only pattern read every turn longer than a minute
+# as idle. Codex's bullet only: with minutes allowed, Claude's «·» would
+# match Claude's own «(3m 13s · esc to interrupt)».
+_CODEX_WORKING_RE = re.compile(
+    r"\((?:\d+\s*h\s*)?(?:\d+\s*m\s*)?\d+\s*s\s*[•∙]\s*esc to interrupt\)",
+    re.IGNORECASE,
+)
+# Codex's footer, the pane's last line: «← for agents · esc to interrupt».
+_CODEX_FOOTER_BUSY_RE = re.compile(r"^\s*←.*·\s*esc to interrupt\s*$", re.IGNORECASE)
 
 
 def is_codex_working(pane_text: str) -> bool:
@@ -1111,12 +1158,17 @@ def is_codex_working(pane_text: str) -> bool:
     does, so this matches the codex status line's distinctive running counter
     ("(Ns • esc to interrupt)") — scanned only in the bottom rows, where the
     status line is pinned just above the input box, so scrollback prose that
-    happens to contain the phrase can't false-fire.
+    happens to contain the phrase can't false-fire. In a turn's first second
+    only the footer, the pane's last line, says so («← for agents · esc to
+    interrupt»).
     """
     if not pane_text:
         return False
-    tail = "\n".join(pane_text.split("\n")[-15:])
-    return bool(_CODEX_WORKING_RE.search(tail))
+    lines = pane_text.split("\n")
+    shown = [line for line in lines if line.strip()]
+    if shown and _CODEX_FOOTER_BUSY_RE.search(shown[-1]):
+        return True
+    return bool(_CODEX_WORKING_RE.search("\n".join(lines[-15:])))
 
 
 def is_tui_ready(pane_text: str) -> bool:

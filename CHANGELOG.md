@@ -121,6 +121,12 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- A busy agent no longer reads as idle (status, «typing…», the restart and
+  /inject busy checks) while Claude Code retries the API («529 Overloaded ·
+  retrying in 5s · attempt 5/10», «Waiting for API response · will retry
+  in 4m»), compacts, runs hooks, starts a turn, or draws its spinner as
+  «*»; nor while a Codex turn runs past a minute («(1m 2s • esc to
+  interrupt)»).
 - A `(send photo: …)` picture no longer arrives as a file after one dropped
   connection: a photo send that fails on the network is tried twice more
   (2 s, then 5 s later). Only a picture Telegram refuses goes as a document.

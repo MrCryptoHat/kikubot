@@ -24,14 +24,18 @@ from kikubot.terminal_parser import (
 _SEP = "────────────────────────────────────────"
 
 
-def _pane(*above_separator: str, transcript: str = "") -> str:
+def _pane(
+    *above_separator: str,
+    transcript: str = "",
+    footer: str = "  [Opus 4.7] Context: 41%",
+) -> str:
     """Build a pane: optional transcript, then <lines> directly above the
-    chrome separator, then the input box."""
+    chrome separator, then the input box and the footer under it."""
     parts: list[str] = []
     if transcript:
         parts += [transcript, ""]
     parts += list(above_separator)
-    parts += [_SEP, "  ❯ ", _SEP, "  [Opus 4.7] Context: 41%"]
+    parts += [_SEP, "  ❯ ", _SEP, footer]
     return "\n".join(parts) + "\n"
 
 
@@ -81,6 +85,54 @@ class TestIsClaudeWorking:
     def test_case_insensitive(self):
         assert is_claude_working(_pane("✶ Working… (3s · ESC TO INTERRUPT)")) is True
 
+    @pytest.mark.parametrize(
+        "status",
+        [
+            # «*» is one of the spinner's frames
+            "* Onioning… (1m 0s · ↓ 104 tokens)",
+            # a turn's first second, before the counter
+            "✢ Coalescing…",
+            "✻ Mulling… (running UserPromptSubmit hooks… 1/2 · 3s)",
+            "✻ Compacting conversation… (8s)",
+            # API trouble: the agent says so itself, for minutes at a time
+            "✻ Waiting for API response · will retry in 4m 7s · check your network",
+            "✻ 529 Overloaded · retrying in 5s · attempt 5/10",
+            "✻ 500 Internal server error · retrying in 15s · attempt 7/10",
+            "✻ API error · retrying in 22s · attempt 2/10",
+            "✻ Connection refused — a firewall or proxy may be blocking it"
+            " (ECONNREFUSED) · retrying in 3s · attempt 1/10",
+        ],
+    )
+    def test_live_forms_without_a_counter(self, status: str):
+        # Each one read as idle before (Claude Code 2.1.353, captured live).
+        assert is_claude_working(_pane(status)) is True
+
+    def test_done_with_a_background_shell_is_not_working(self):
+        pane = _pane(
+            "✻ Cooked for 5s · done 11:34 PM · 1 shell still running",
+            footer="  ⏵⏵ auto mode on · 1 shell · ↓ to manage",
+        )
+        assert is_claude_working(pane) is False
+
+    def test_the_footer_says_busy(self):
+        # No status line to read (a frame between two renders), but the
+        # footer under the input box carries the hint.
+        pane = _pane(footer="  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt")
+        assert is_claude_working(pane) is True
+
+    def test_the_hint_in_the_input_box_is_not_the_footer(self):
+        # Typed into the input box, above the box's bottom border.
+        pane = "\n".join(
+            [
+                "✻ Cooked for 5s",
+                _SEP,
+                "  ❯ how does esc to interrupt work",
+                _SEP,
+                "  ⏵⏵ auto mode on",
+            ]
+        )
+        assert is_claude_working(pane) is False
+
     def test_empty_pane_not_working(self):
         assert is_claude_working("") is False
         assert is_claude_working("   \n  \n") is False
@@ -105,6 +157,7 @@ class TestParseStatusLine:
             ("✶", "Analyzing code", "Analyzing code"),
             ("✳", "Processing input", "Processing input"),
             ("✢", "Building project", "Building project"),
+            ("*", " Onioning…", "Onioning…"),
         ],
     )
     def test_spinner_chars(self, spinner: str, rest: str, expected: str, chrome: str):
@@ -134,6 +187,11 @@ class TestParseStatusLine:
     def test_idle_no_status(self, chrome: str):
         """Idle pane (no status line above chrome) returns None."""
         pane = f"some output\n● Tool result\n{chrome}"
+        assert parse_status_line(pane) is None
+
+    def test_markdown_asterisk_is_not_a_spinner(self, chrome: str):
+        """«*» is a spinner frame only with a space after it."""
+        pane = f"some output\n*emphasis*\n{chrome}"
         assert parse_status_line(pane) is None
 
     def test_false_positive_bullet(self, chrome: str):
@@ -939,6 +997,18 @@ class TestIsCodexWorking:
 
     def test_idle_not_working(self):
         assert is_codex_working(_CODEX_IDLE) is False
+
+    def test_the_footer_says_busy_before_the_status_line(self):
+        # A turn's first second: the status line isn't drawn yet.
+        pane = _CODEX_IDLE.rstrip("\n") + "\n  ← for agents · esc to interrupt\n"
+        assert is_codex_working(pane) is True
+
+    @pytest.mark.parametrize("clock", ["1m 2s", "12m 05s", "1h 2m 3s"])
+    def test_a_turn_past_a_minute_is_working(self, clock: str):
+        # The counter grows minutes (0.179, captured live): every turn past
+        # a minute used to read as idle.
+        pane = _CODEX_WORKING.replace("(4s ", f"({clock} ")
+        assert is_codex_working(pane) is True
 
     def test_queued_pane_still_working(self):
         # A queued message arrives mid-turn — the agent is still busy.
