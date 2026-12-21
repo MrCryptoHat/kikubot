@@ -60,6 +60,7 @@ def _docker_manager(*, start_ok: bool = True) -> MagicMock:
     )
     sm.taken_sub_slugs = AsyncMock(return_value=set())
     sm.get_window_state.return_value = MagicMock(cwd="/workspace")
+    sm.project_title.return_value = "Assistant"
     sm.start_docker_agent = AsyncMock(return_value=start_ok)
     sm.kill_agent = AsyncMock(return_value=True)
     return sm
@@ -79,13 +80,14 @@ class TestProvisionDockerSibling:
                 bot, 100, -100123, "docker:assistant", "фитнес-приложение"
             )
         assert ok is True
-        # Topic named <agent>-<slug>, slug transliterated from the user's words.
+        # Topic titled «<project> ✚ <slug>», the slug transliterated from the
+        # user's words; the agent stays <agent>-<slug>.
         assert (
             bot.create_forum_topic.await_args.kwargs["name"]
-            == "➕ assistant-fitnes-prilozhenie"
+            == "Assistant ✚ fitnes-prilozhenie"
         )
         sm.set_topic_title.assert_called_once_with(
-            100, 777, "➕ assistant-fitnes-prilozhenie"
+            100, 777, "Assistant ✚ fitnes-prilozhenie"
         )
         binding = sm.bind_thread.call_args.args[2]
         assert binding == "docker:assistant/fitnes-prilozhenie"
@@ -193,6 +195,7 @@ class TestProvisionTmuxSibling:
             cwd=str(tmp_path), runtime="claude"
         )
         sm.get_display_name.return_value = "proj"
+        sm.project_title.return_value = "proj"
         bot = _bot()
         with (
             patch("kikubot.handlers.siblings.session_manager", sm),
@@ -209,7 +212,7 @@ class TestProvisionTmuxSibling:
         sm.mark_sub_agent_topic.assert_called_once()
         # Its window will go by the topic's name, not "proj-2".
         bot.create_forum_topic.assert_awaited_once()
-        assert bot.create_forum_topic.await_args.kwargs["name"] == "➕ proj-notes"
+        assert bot.create_forum_topic.await_args.kwargs["name"] == "proj ✚ notes"
         assert sm.set_topic_agent_name.call_args.args[2] == "proj-notes"
 
     @pytest.mark.asyncio

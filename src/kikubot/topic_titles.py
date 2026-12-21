@@ -24,10 +24,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# New topics get «Project ✚ name» / «Project 🌳 task». Off until the client
-# app that groups topics reads the new shape; switch it on together with
-# `kikubot retitle-topics --apply`.
-INLINE = False
+# New topics get «Project ✚ name» / «Project 🌳 task»; False brings back the
+# old «➕ Project-name» for new ones. Turned on together with
+# `kikubot retitle-topics --apply`, once the client app read the new shape.
+INLINE = True
 
 SIBLING_MARK = "✚"  # ✚ HEAVY GREEK CROSS: drawn in the text colour
 WORKTREE_MARK = "\U0001f333"  # 🌳

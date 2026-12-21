@@ -34,7 +34,8 @@ def test_both_shapes_name_the_same_agent(title, agent, project) -> None:
     assert tt.project(title) == project
 
 
-def test_new_topics_get_the_old_shape_until_switched(monkeypatch) -> None:
+def test_new_topics_get_the_old_shape_when_switched_off(monkeypatch) -> None:
+    monkeypatch.setattr(tt, "INLINE", False)
     assert tt.sibling("App", "notes", "app-2-notes") == "➕ app-2-notes"
     assert tt.worktree("App", "fix", "app · fix") == "🌳 app · fix"
     monkeypatch.setattr(tt, "INLINE", True)
@@ -144,6 +145,7 @@ def test_a_topic_without_a_chat_or_already_new_is_left() -> None:
     assert _plan(state) == {}
 
 
-def test_the_rename_command_refuses_while_off(capsys) -> None:
+def test_the_rename_command_refuses_while_off(capsys, monkeypatch) -> None:
+    monkeypatch.setattr(tt, "INLINE", False)
     assert tt.retitle_main([]) == 1
     assert "off" in capsys.readouterr().out

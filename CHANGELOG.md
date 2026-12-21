@@ -93,9 +93,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Changed
 
-- **Topic titles of extra agents can lead with their project.** A ➕ or 🌳
-  topic is titled «Project ✚ name» or «Project 🌳 task» once
-  `topic_titles.INLINE` is on. The left part is the project topic's own
+- **Topic titles of extra agents lead with their project.** A ➕ or 🌳
+  topic is titled «Project ✚ name» or «Project 🌳 task»
+  (`topic_titles.INLINE`; off brings back the old shape). The left part is the project topic's own
   title, so a client app can group topics by it; «➕ my-app-2-notes» couldn't
   be split. Both shapes are read, and renaming a topic of either shape names
   its agent as before. `kikubot retitle-topics` lists the old titles it
