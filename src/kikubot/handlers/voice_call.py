@@ -69,6 +69,14 @@ MAX_STYLE_CHARS = 2000
 # the file is read.
 FOLDER_VOICE_FILE = ".kikubot/voice.md"
 MAX_FOLDER_VOICE_CHARS = 2000
+# The phone hangs up by itself on these words (docs/voice-format.md §3): the
+# voice only says goodbye, or it talks on into a closing line, and the backend
+# would get «отбой» as a request.
+HANG_UP_NOTE = (
+    "\n\nThe user's phone hangs up by itself when what the user says ends with"
+    " «отбой», «конец связи» or «положи трубку». Answer that with one short"
+    " goodbye: don't hand it to the backend and don't ask anything."
+)
 # An inline query is at most 256 characters; this leaves room for the rest.
 MAX_PIECE_CHARS = 200
 
@@ -204,6 +212,7 @@ def _with_style(note: str, folder: str, style: str) -> str:
     """The voice's note, plus the agent's own voice instructions, plus how
     the caller likes to be spoken to (last: it is about manner, the same for
     every agent)."""
+    note += HANG_UP_NOTE
     if folder:
         # The agent writes this file (in a container, its own workspace): it
         # may shape how the voice speaks, not whom it speaks for.

@@ -146,6 +146,7 @@ async def test_offer_in_pieces_gets_the_answer(env) -> None:
         THREAD_ID,
     )
     assert "«helper»" in note and "«box»" in note and "/w/agent" in note
+    assert voice_call.HANG_UP_NOTE in note  # the phone hangs up on «отбой»
     # A Codex session hears it is on a call from the call's start instructions.
     assert env.start_instructions == voice_call.voice_relay.CALL_HINT
     assert _first(await _ask()) == {"v": 1, "ok": True, "sdp": ANSWER}
@@ -253,6 +254,7 @@ async def test_claude_topic_talks_through_a_relay(env, monkeypatch, tmp_path) ->
     assert (
         "«@6»" in r["instructions"] and "«box»" in r["note"] and "/w/other" in r["note"]
     )
+    assert voice_call.HANG_UP_NOTE in r["note"]
     assert r["memory"].endswith("User: hi")
     push = AsyncMock()
     r["on_up"](push)  # the call is up: the agent's texts go to its voice
