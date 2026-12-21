@@ -517,3 +517,81 @@ class TestOrphanJanitorGivesWindowsBack:
         sm.topic_remembering_window.assert_not_called()
         sm.bind_thread.assert_not_called()
         assert kill.await_count == 2
+
+
+class TestTypingForTheWholeTurn:
+    """«typing» follows the turn, not only the transcript (status_polling)."""
+
+    _BUSY = (
+        "● Waiting 75 seconds · 57s\n"
+        "  ⎿  $ sleep 75 (57s)\n"
+        "* Onioning… (1m 0s · ↓ 104 tokens)\n"
+        "──────────────────────────────────────\n"
+        "❯ \n"
+        "──────────────────────────────────────\n"
+        "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt\n"
+    )
+    _IDLE = (
+        "✻ Cooked for 5s · done 11:34 PM\n"
+        "──────────────────────────────────────\n"
+        "❯ \n"
+        "──────────────────────────────────────\n"
+        "  ⏵⏵ auto mode on (shift+tab to cycle)\n"
+    )
+
+    @pytest.fixture(autouse=True)
+    def _fresh(self):
+        from kikubot.handlers import status_polling
+
+        status_polling._typing_last_sent.clear()
+        status_polling._reply_landed.clear()
+        yield
+        status_polling._typing_last_sent.clear()
+        status_polling._reply_landed.clear()
+
+    async def _tick(self, bot, pane):
+        with (
+            patch(
+                "kikubot.handlers.status_polling.session_manager.capture_pane",
+                new=AsyncMock(return_value=pane),
+            ),
+            patch(
+                "kikubot.handlers.status_polling.session_manager.is_generating",
+                return_value=False,
+            ),
+            patch(
+                "kikubot.handlers.status_polling.handle_interactive_ui",
+                new_callable=AsyncMock,
+            ),
+        ):
+            await update_status_message(bot, user_id=1, window_id="@5", thread_id=42)
+
+    @pytest.mark.asyncio
+    async def test_a_long_command_keeps_typing_with_a_quiet_transcript(self, mock_bot):
+        await self._tick(mock_bot, self._BUSY)
+        mock_bot.send_chat_action.assert_awaited_once()
+        assert mock_bot.send_chat_action.await_args.kwargs["action"] == "typing"
+
+    @pytest.mark.asyncio
+    async def test_an_idle_agent_gets_no_typing(self, mock_bot):
+        await self._tick(mock_bot, self._IDLE)
+        mock_bot.send_chat_action.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_reply_holds_typing_briefly_then_it_comes_back(self, mock_bot):
+        from kikubot.handlers import status_polling
+
+        status_polling.note_reply_sent(1, 42)
+        await self._tick(mock_bot, self._BUSY)
+        mock_bot.send_chat_action.assert_not_awaited()  # the turn's end may follow
+        status_polling._reply_landed[(1, 42)] -= (
+            status_polling.TYPING_AFTER_REPLY_HOLD + 0.1
+        )
+        await self._tick(mock_bot, self._BUSY)
+        mock_bot.send_chat_action.assert_awaited_once()  # no 4 s wait after a reply
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_is_throttled(self, mock_bot):
+        await self._tick(mock_bot, self._BUSY)
+        await self._tick(mock_bot, self._BUSY)
+        assert mock_bot.send_chat_action.await_count == 1

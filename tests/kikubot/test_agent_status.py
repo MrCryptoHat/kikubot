@@ -1001,3 +1001,8 @@ def test_an_idle_agent_whose_turn_failed(env):
     agent_status.note_usage("sid-claude", AgentUsage(api_error=""))  # a reply came
     data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
     assert "last_error" not in data
+
+
+def test_the_status_says_typing_follows_the_turn(env):
+    data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
+    assert data["typing"] == "turn"

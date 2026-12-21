@@ -390,6 +390,19 @@ async def _dispatch_task(
         # bound so a dead network can't loop a task forever.
         await _requeue_content_task(queue, lock, merged_task)
         raise
+    if merged_task.content_type in _TYPING_CLEARING_TYPES:
+        # Telegram drops a topic's «typing» when a message lands in it; a
+        # turn still running gets it back (status_polling.note_reply_sent).
+        from .status_polling import note_reply_sent
+
+        note_reply_sent(user_id, merged_task.thread_id)
+
+
+# Content types that reach the chat as a message (see _SILENT_CONTENT_TYPES:
+# tool plumbing never does).
+_TYPING_CLEARING_TYPES = frozenset(
+    {"text", "thinking", "local_command", "diff", "context_alert"}
+)
 
 
 async def _handle_task_error(

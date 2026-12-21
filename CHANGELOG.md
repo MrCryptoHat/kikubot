@@ -109,6 +109,11 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Changed
 
+- **«typing…» stays on for the whole turn.** It used to lapse after a minute
+  with nothing new in the transcript: a long command, long thinking, an API
+  retry. It now follows the turn (the screen or the agent's turn events), and
+  comes back two seconds after each reply instead of up to four. status.v1
+  says so: `"typing": "turn"`.
 - **Topic titles of extra agents lead with their project.** A ➕ or 🌳
   topic is titled «Project ✚ name» or «Project 🌳 task»
   (`topic_titles.INLINE`; off brings back the old shape). The left part is the project topic's own

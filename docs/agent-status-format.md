@@ -80,6 +80,7 @@ Rules:
 | `activity` | what a `working` agent does, when known: `thinking`, `writing`, `tool` (a command or tool runs), `subagents`, `compacting`, `retrying` (the agent retries its API: no answer from the server, overloaded, rate-limited; it says so itself and goes on). Absent when the screen doesn't say |
 | `last_error` | `{"kind": …}` while an `idle` agent's last turn ended in an error: `temporary` (a server error, sending again works), `login` (sign-in expired), `billing` (subscription or payment), `safeguards` (stopped by safeguards: rewind the conversation), `limit` (usage limit). Gone once a new turn starts |
 | `model` | the model selected for the session |
+| `typing` | `"turn"`: this bot keeps the chat's «typing…» on for a whole turn (thinking, writing, tools, retries) and stops it when the turn ends, so a client may show «working» by typing alone. A bot from before sends none: its typing lapses during long tool runs |
 | `voice` | `true` when a voice call from this topic would go through, `false` when not; draw the call button by it, not by `runtime` ([voice-format.md](voice-format.md)). Always sent; a bot from before voice calls sends none |
 | `model_running` | present only when the model that answered last differs from `model` (e.g. after an automatic switch) |
 | `context` | `used` tokens; `window` is what `pct` counts against, the point where the session compacts; `max` the model's full window, present only when it compacts earlier (Claude Code's «auto» /autocompact stops a 1M model near 400k) |

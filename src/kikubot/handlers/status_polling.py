@@ -133,6 +133,20 @@ STALE_BINDING_GRACE = 5.0  # seconds
 _zero_bindings_since: float | None = None
 _zero_bindings_warned = False
 
+# After a reply lands, a running turn's «typing» comes back once this passes:
+# long enough for the turn's end event to arrive when that reply was its last
+# (else «typing» would flash up under the final answer).
+TYPING_AFTER_REPLY_HOLD = 2.0
+_reply_landed: dict[tuple[int, int], float] = {}
+
+
+def note_reply_sent(user_id: int, thread_id: int | None) -> None:
+    """A message reached the topic: Telegram cleared its «typing»."""
+    tkey = (user_id, thread_id or 0)
+    _reply_landed[tkey] = time.monotonic()
+    _typing_last_sent.pop(tkey, None)  # send again as soon as the hold ends
+
+
 # Typing heartbeat throttle: re-send "typing" at most this often per topic.
 # Telegram's typing status lasts ~5s and Telegram explicitly says not to send
 # it more often than every 5s; refresh just under that. (key = (user_id,
@@ -283,6 +297,29 @@ async def _notify_dead_sibling(
         logger.debug("sibling-down notice failed for %s: %s", window_id, e)
 
 
+async def _typing_heartbeat(
+    bot: Bot, user_id: int, thread_id: int | None, window_id: str
+) -> None:
+    """Send «typing» to the topic, at most every TYPING_HEARTBEAT_INTERVAL."""
+    tkey = (user_id, thread_id or 0)
+    now = time.monotonic()
+    if now - _typing_last_sent.get(tkey, 0.0) < TYPING_HEARTBEAT_INTERVAL:
+        return
+    _typing_last_sent[tkey] = now
+    try:
+        chat_id = session_manager.resolve_chat_id(user_id, thread_id)
+        await bot.send_chat_action(
+            chat_id=chat_id,
+            action="typing",
+            message_thread_id=thread_id,
+        )
+        logger.debug("typing heartbeat sent (thread=%s, %s)", thread_id, window_id)
+    except Exception as e:
+        # Swallowed by design (typing is best-effort), but silently
+        # eating it made a broken heartbeat undiagnosable — log it.
+        logger.debug("typing heartbeat failed (thread=%s): %s", thread_id, e)
+
+
 async def update_status_message(
     bot: Bot,
     user_id: int,
@@ -306,24 +343,7 @@ async def update_status_message(
     # Re-sent at most every TYPING_HEARTBEAT_INTERVAL per topic (the status
     # lasts ~5s; sending it every 1s poll would just waste rate budget).
     if session_manager.is_generating(window_id):
-        tkey = (user_id, thread_id or 0)
-        now = time.monotonic()
-        if now - _typing_last_sent.get(tkey, 0.0) >= TYPING_HEARTBEAT_INTERVAL:
-            _typing_last_sent[tkey] = now
-            try:
-                chat_id = session_manager.resolve_chat_id(user_id, thread_id)
-                await bot.send_chat_action(
-                    chat_id=chat_id,
-                    action="typing",
-                    message_thread_id=thread_id,
-                )
-                logger.debug(
-                    "typing heartbeat sent (thread=%s, %s)", thread_id, window_id
-                )
-            except Exception as e:
-                # Swallowed by design (typing is best-effort), but silently
-                # eating it made a broken heartbeat undiagnosable — log it.
-                logger.debug("typing heartbeat failed (thread=%s): %s", thread_id, e)
+        await _typing_heartbeat(bot, user_id, thread_id, window_id)
 
     # Capture pane via session_manager so the same UI-detection logic
     # works for both tmux ("@<id>") and docker ("docker:<agent>") bindings.
@@ -423,6 +443,15 @@ async def update_status_message(
         session_manager.mark_idle(window_id)
         await handle_interactive_ui(bot, user_id, window_id, thread_id)
         return
+
+    # «Typing» for the whole turn: while the agent works by its screen or by
+    # its turn events (turn_state.py) — a long command, thinking, an API
+    # retry — not only while the transcript moves. A widget waiting for the
+    # user returned above, so a question never shows «typing».
+    tkey = (user_id, thread_id or 0)
+    held = time.monotonic() - _reply_landed.get(tkey, 0.0) < TYPING_AFTER_REPLY_HOLD
+    if not held and session_manager.is_agent_working(window_id, pane_text):
+        await _typing_heartbeat(bot, user_id, thread_id, window_id)
 
     # Normal status line check — skip if queue is non-empty, or if this
     # is a docker binding (their UX is the agent's own message stream +

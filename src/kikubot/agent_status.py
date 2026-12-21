@@ -411,6 +411,9 @@ class AgentStatus:
         # Always sent: a client takes a missing field for a bot from before
         # voice calls and falls back to guessing by runtime.
         out["voice"] = bool(self.voice)
+        # This bot keeps «typing» on for a whole turn (status_polling): a
+        # client may show «working» by it alone.
+        out["typing"] = "turn"
         ctx = {
             k: v
             for k, v in (
