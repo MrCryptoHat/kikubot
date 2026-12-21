@@ -69,13 +69,24 @@ MAX_STYLE_CHARS = 2000
 # the file is read.
 FOLDER_VOICE_FILE = ".kikubot/voice.md"
 MAX_FOLDER_VOICE_CHARS = 2000
-# The phone hangs up by itself on these words (docs/voice-format.md §3): the
-# voice only says goodbye, or it talks on into a closing line, and the backend
-# would get «отбой» as a request.
+# The phone hangs up by itself on these phrases (docs/voice-format.md §3; the
+# client owns the list): the voice only says goodbye, or it talks on into a
+# closing line, and the backend would get «отбой» as a request.
+HANG_UP_PHRASES = (
+    "отбой",
+    "конец связи",
+    "положи трубку",
+    "клади трубку",
+    "заканчиваем разговор",
+    "заверши звонок",
+    "завершай звонок",
+)
 HANG_UP_NOTE = (
     "\n\nThe user's phone hangs up by itself when what the user says ends with"
-    " «отбой», «конец связи» or «положи трубку». Answer that with one short"
-    " goodbye: don't hand it to the backend and don't ask anything."
+    " one of these phrases (a word or two may follow): "
+    + ", ".join(f"«{p}»" for p in HANG_UP_PHRASES)
+    + ". Answer that with one short goodbye: don't hand it to the backend and"
+    " don't ask anything."
 )
 # An inline query is at most 256 characters; this leaves room for the rest.
 MAX_PIECE_CHARS = 200

@@ -160,11 +160,15 @@ call (`call` in the answer):
 - No answer to the poll (the bot is restarting): ask again a few seconds
   later; that alone is no reason to hang up.
 
-The user can end any call by voice: the phone hangs up when the user's turn
+The user can end any call by voice. The phone hangs up when the user's turn
 (`turn.done` with `turn.role` `user`, the whole utterance in
-`turn.transcript`) ends with «отбой», «конец связи» or «положи трубку». The
-voice's note tells it to answer those words with a short goodbye and to pass
-nothing on. A change to the words changes both sides.
+`turn.transcript`) ends with one of these phrases, followed by at most two
+more words: «отбой», «конец связи», «положи трубку», «клади трубку»,
+«заканчиваем разговор», «заверши звонок», «завершай звонок». Matching is
+lowercase, reads ё as е and ignores punctuation. The voice's note
+(`HANG_UP_PHRASES`) tells it to answer those phrases with a short goodbye
+and to pass nothing on. The client owns the list. A change there changes
+the note too.
 
 Through a Codex topic the voice has the whole power of that session, with the
 same sandbox and permissions as typing into the topic. Through a relay it has

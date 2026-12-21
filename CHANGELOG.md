@@ -86,9 +86,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   text stays as written; apps get the parsed poll from the inline `ask`
   query as kind `text`. Off with `KIKUBOT_POLL_BUTTONS=false`.
 - **End a voice call by saying so.** The voice now knows that «отбой»,
-  «конец связи» or «положи трубку» at the end of what the user says means a
-  short goodbye, with nothing passed to the agent. A client app hangs up on
-  those words itself ([docs/voice-format.md](docs/voice-format.md) §3).
+  «положи трубку», «заверши звонок» and a few more phrases at the end of what
+  the user says mean a short goodbye, with nothing passed to the agent. A
+  client app hangs up on those phrases itself
+  ([docs/voice-format.md](docs/voice-format.md) §3).
 
 ### Changed
 
