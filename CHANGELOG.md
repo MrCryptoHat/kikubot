@@ -17,7 +17,8 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   tool, subagents, compacting, retrying), `last_error` with its kind (sign-in,
   billing, safeguards, limit, temporary) and a «Now» section: the running tool
   and its time, the retry attempt, background commands —
-  [docs/agent-status-format.md](docs/agent-status-format.md).
+  [docs/agent-status-format.md](docs/agent-status-format.md). `sessions` lists
+  the idle topics that stopped on an error (`errors`).
 - **Unknown screens get reported.** A status line the parser doesn't know, or
   a screen that doesn't look busy while the turn runs, is kept in
   `unknown_screens.json` and told once to the notifications chat.

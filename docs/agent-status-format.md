@@ -216,6 +216,7 @@ for each:
 | `ts` | unix seconds the answer was built |
 | `host` | the machine the bot runs on: `KIKUBOT_HOST_NAME`, else its short hostname. A client that talks to several bots counts live agents per machine by it |
 | `topics` | `message_thread_id` → `state` as in the [status](#typed-core) (`working`, `idle`, `waiting`, `gone`) or `unknown`, for each topic of that chat where the asking user has an agent bound |
+| `errors` | `message_thread_id` → `last_error` kind (`temporary`, `login`, `billing`, `safeguards`, `limit`, as in the [status](#typed-core)) for each `idle` topic whose last turn ended in an error. Absent when none has; a bot from before never sends it |
 
 Every topic with an agent bound is in `topics`, so only `gone` means no agent
 running; treat a missing topic the same way. Where the status leaves `state`

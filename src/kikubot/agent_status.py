@@ -768,6 +768,24 @@ def _error_kind(hook_error: str | None, text: str | None) -> str | None:
     return "temporary" if (hook_error or text) else None
 
 
+def _last_error(binding: str, sid: str) -> str | None:
+    """The kind of error the binding's last turn ended in, if it did."""
+    from . import turn_state
+
+    turn = turn_state.tracker().turn(binding)
+    failure = turn.failure if turn else None
+    text = _api_errors.get(sid) if sid else None
+    return _error_kind(failure[0] if failure else None, text)
+
+
+def last_error_of(binding: str) -> str | None:
+    """``last_error`` kind for an idle topic, for the inline ``sessions`` list."""
+    from .session import session_manager
+
+    ws = session_manager.window_states.get(binding)
+    return _last_error(binding, ws.session_id if ws else "")
+
+
 def _fill_activity(
     st: AgentStatus, binding: str, rt: AgentRuntime, pane: str | None, sid: str
 ) -> None:
@@ -778,9 +796,7 @@ def _fill_activity(
     if pane:
         st.background = rt.background_commands(pane)
     if st.state == "idle":
-        failure = turn.failure if turn else None
-        text = _api_errors.get(sid) if sid else None
-        st.last_error = _error_kind(failure[0] if failure else None, text)
+        st.last_error = _last_error(binding, sid)
         return
     if st.state != "working":
         return

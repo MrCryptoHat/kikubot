@@ -57,6 +57,7 @@ from ..agent_status import (
     MAX_JSON_CHARS,
     AgentStatus,
     agent_state,
+    last_error_of,
     build_status,
     pending_ask,
 )
@@ -151,16 +152,22 @@ def sessions_json(user_id: int, chat_id: int) -> str:
     as one without an agent, so a stalled poll must not drop any.
     """
     topics: dict[str, str] = {}
+    errors: dict[str, str] = {}
     for uid, thread_id, binding in session_manager.iter_thread_bindings():
         if uid != user_id or session_manager.resolve_chat_id(uid, thread_id) != chat_id:
             continue
-        topics[str(thread_id)] = agent_state(binding)
-    payload = {
+        state = agent_state(binding)
+        topics[str(thread_id)] = state
+        if state == "idle" and (kind := last_error_of(binding)):
+            errors[str(thread_id)] = kind
+    payload: dict = {
         "v": 1,
         "ts": int(time.time()),
         "host": config.host_name,
         "topics": topics,
     }
+    if errors:
+        payload["errors"] = errors
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 

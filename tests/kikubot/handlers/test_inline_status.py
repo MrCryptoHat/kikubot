@@ -639,3 +639,20 @@ async def test_sessions_of_a_group_without_agents_is_an_empty_map(
 async def test_sessions_stranger_gets_nothing(sessions_env, monkeypatch):
     query = await _sessions(monkeypatch, 999, CHAT)
     assert query.answer.call_args.args[0] == []
+
+
+async def test_sessions_names_the_error_an_idle_topic_stopped_on(
+    sessions_env, monkeypatch
+):
+    # «needs you» in a client's topic list: idle on an error, any kind.
+    sessions_env.bindings[OWNER][47] = "@10"
+    sessions_env.chats[f"{OWNER}:47"] = CHAT
+    states = {"@5": "working", "@6": "gone", "@7": "unknown", "@10": "idle"}
+    errors = {"@5": "login", "@10": "temporary"}  # @5 is working: not listed
+    monkeypatch.setattr(inline_status, "agent_state", states.get)
+    monkeypatch.setattr(inline_status, "last_error_of", errors.get)
+    query = await _sessions(monkeypatch, OWNER, CHAT)
+    data = json.loads(
+        query.answer.call_args.args[0][0].input_message_content.message_text
+    )
+    assert data["errors"] == {"47": "temporary"}
