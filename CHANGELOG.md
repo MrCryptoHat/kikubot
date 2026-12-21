@@ -121,6 +121,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- A `(send photo: …)` picture no longer arrives as a file after one dropped
+  connection: a photo send that fails on the network is tried twice more
+  (2 s, then 5 s later). Only a picture Telegram refuses goes as a document.
 - A poll question with a remark after its «?» («Now or later? It stops 10
   sessions.») got no buttons, and its options none either: the question had
   to end the line. A «?» inside quotes, brackets or inline code still asks

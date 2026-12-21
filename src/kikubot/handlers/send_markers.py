@@ -136,8 +136,10 @@ async def _send_photos(
             images = []
         if images and await send_photo(bot, chat_id, images, **send_kwargs):
             continue
+        # Refused by Telegram, or the network stayed down through send_photo's
+        # retries: the file still reaches the topic.
         logger.info(
-            "send-photo refused for %d file(s): sending as documents", len(batch)
+            "send-photo failed for %d file(s): sending as documents", len(batch)
         )
         for path in batch:
             await send_document(bot, chat_id, str(path), **send_kwargs)

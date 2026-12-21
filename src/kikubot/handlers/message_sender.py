@@ -18,6 +18,7 @@ queue worker can handle them (flood control / purge the deleted topic); the
 plain-text fallback is skipped for those since it'd fail the same way.
 """
 
+import asyncio
 import io
 import logging
 from typing import Any
@@ -39,6 +40,14 @@ logger = logging.getLogger(__name__)
 # message_queue): the whole topic is gone, so re-raise and let the queue worker
 # purge the binding (handlers/cleanup.purge_deleted_topic).
 _TOPIC_GONE_MARKERS = ("topic_id_invalid", "message thread not found")
+
+# Pauses before a photo send that died on the network (connect error, reset,
+# timeout) is tried again. A caller falls back on None — the marker path sends
+# the picture as a document — so one dropped connection used to turn a
+# picture into a file (2026-12-21). Telegram refusing the picture itself is a
+# BadRequest, never retried. A timeout after Telegram committed the upload
+# gives a duplicate photo: the document fallback duplicated it just the same.
+PHOTO_RETRY_DELAYS_SEC = (2.0, 5.0)
 
 
 def is_topic_gone_error(exc: BaseException) -> bool:
@@ -202,6 +211,7 @@ async def send_photo(
     """Send photo(s) to chat. Sends as media group if multiple images.
 
     Rate limiting is handled globally by AIORateLimiter on the Application.
+    A network error is retried after each of ``PHOTO_RETRY_DELAYS_SEC``.
     Returns the sent Message (the first one for a media group) on success,
     None on failure or empty input.
 
@@ -216,7 +226,9 @@ async def send_photo(
     """
     if not image_data:
         return None
-    try:
+
+    async def attempt() -> Message | None:
+        # Fresh streams each time: a failed upload has read them.
         if len(image_data) == 1:
             _media_type, raw_bytes = image_data[0]
             return await bot.send_photo(
@@ -238,13 +250,33 @@ async def send_photo(
             **kwargs,
         )
         return sent[0] if sent else None
-    except RetryAfter:
-        raise
-    except Exception as e:
-        if is_topic_gone_error(e):
+
+    for retry_in in (*PHOTO_RETRY_DELAYS_SEC, None):
+        try:
+            return await attempt()
+        except RetryAfter:
             raise
-        logger.error("Failed to send photo to %d: %s", chat_id, e)
-        return None
+        # BadRequest before NetworkError — it's a subclass (see send_with_fallback).
+        except BadRequest as e:
+            if is_topic_gone_error(e):
+                raise
+            logger.error("Failed to send photo to %d: %s", chat_id, e)
+            return None
+        except NetworkError as e:
+            if retry_in is None:
+                logger.error("Failed to send photo to %d: %s", chat_id, e)
+                return None
+            logger.warning(
+                "Photo send to %d hit a network error (%s): again in %.0f s",
+                chat_id,
+                e,
+                retry_in,
+            )
+            await asyncio.sleep(retry_in)
+        except Exception as e:
+            logger.error("Failed to send photo to %d: %s", chat_id, e)
+            return None
+    return None
 
 
 async def send_document(
