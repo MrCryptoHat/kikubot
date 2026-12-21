@@ -32,6 +32,7 @@ from pathlib import Path
 from .ask_state import Ask, WidgetView, ask_pointer, current_ask
 from .config import config
 from .i18n import tr
+from .terminal_parser import ScreenActivity
 from .runtimes import (
     CODEX_RUNTIME,
     AgentRuntime,
@@ -51,6 +52,7 @@ MAX_JSON_CHARS = 4000  # Telegram caps an inline result's message_text at 4096
 DROP_ORDER = (
     "files",
     "agents",
+    "now",
     "session",
     "effort",
     "limits",
@@ -121,6 +123,8 @@ ACTION_ICONS = frozenset(
 
 _panes: dict[str, tuple[float, str | None]] = {}
 _usage: dict[str, AgentUsage] = {}
+# Per session: the newest turn-ending API error's text, until a reply follows.
+_api_errors: dict[str, str] = {}
 # Per session, since the bot started reading it: files the edit tools touched
 # (in order) and subagents running now (launch key → description).
 _files: dict[str, list[str]] = {}
@@ -135,6 +139,11 @@ def note_pane(binding: str, pane_text: str | None) -> None:
 
 def note_usage(session_id: str, usage: AgentUsage) -> None:
     """Merge a transcript batch's usage into the session's (newer fields win)."""
+    if usage.api_error is not None:
+        if usage.api_error:
+            _api_errors[session_id] = usage.api_error
+        else:
+            _api_errors.pop(session_id, None)
     files = _files.setdefault(session_id, [])
     for path in usage.edited_files:
         if path not in files and len(files) < MAX_FILES:
@@ -209,11 +218,30 @@ class AgentStatus:
     text_ask: dict | None = None
     # How a voice call from the topic would go (voice_route), "" if it can't.
     voice: str = ""
+    # What a working agent does (thinking | writing | tool | subagents |
+    # compacting | retrying), only when known; see _activity.
+    activity: str | None = None
+    retry: ScreenActivity | None = None  # the retry line's details
+    tool: tuple[str, float] | None = None  # (name, unix start) of a running tool
+    background: int | None = None  # background commands its footer reports
+    # Why an idle agent's last turn failed: temporary | login | billing |
+    # safeguards | limit (_error_kind).
+    last_error: str | None = None
 
     def sections(self) -> list[dict]:
         """The server-driven sheet: ordered sections a client renders by type."""
         rt = get_runtime(self.runtime)
         out: list[dict] = []
+        now_items = self._now_items()
+        if now_items:
+            out.append(
+                {
+                    "type": "rows",
+                    "id": "now",
+                    "title": tr("astatus.sec.now"),
+                    "items": now_items,
+                }
+            )
         if self.model:
             out.append(_model_section(self, rt.model_aliases))
         if self.effort and self.effort in rt.effort_levels:
@@ -319,10 +347,61 @@ class AgentStatus:
             )
         return out
 
+    def _now_items(self) -> list[dict]:
+        """The «Now» rows: what the agent is busy with, or why it stopped."""
+        items: list[dict] = []
+        if self.tool:
+            name, since = self.tool
+            value = name or tr("astatus.now.tool_unnamed")
+            if since:
+                value += " · " + _span(self.ts - since)
+            items.append(
+                {"id": "tool", "label": tr("astatus.now.tool"), "value": value}
+            )
+        r = self.retry
+        if r is not None:
+            parts = []
+            if r.attempt and r.of:
+                parts.append(tr("astatus.now.attempt", n=r.attempt, of=r.of))
+            if r.next_in_sec is not None:
+                parts.append(tr("astatus.now.next_in", span=_span(r.next_in_sec)))
+            items.append(
+                {
+                    "id": "retry",
+                    "label": tr(f"astatus.retry.{r.reason or 'api'}"),
+                    "value": ", ".join(parts),
+                }
+            )
+        if self.activity == "compacting":
+            items.append(
+                {"id": "compacting", "label": tr("astatus.now.compacting"), "value": ""}
+            )
+        if self.background:
+            items.append(
+                {
+                    "id": "background",
+                    "label": tr("astatus.now.background"),
+                    "value": str(self.background),
+                }
+            )
+        if self.last_error:
+            items.append(
+                {
+                    "id": "error",
+                    "label": tr("astatus.now.error"),
+                    "value": tr(f"astatus.error.{self.last_error}"),
+                }
+            )
+        return items
+
     def to_json(self) -> str:
         out: dict = {"v": FORMAT_VERSION, "runtime": self.runtime, "ts": self.ts}
         if self.state:
             out["state"] = self.state
+        if self.activity:
+            out["activity"] = self.activity
+        if self.last_error:
+            out["last_error"] = {"kind": self.last_error}
         if self.model:
             out["model"] = self.model
         if self.model_running:
@@ -649,11 +728,84 @@ def account_limits(now: float | None = None) -> list[UsageLimit]:
     return sorted(best.values(), key=lambda lim: (lim.window_minutes or 0, lim.id))
 
 
+def _span(sec: float) -> str:
+    """«45 s», «4 min», «1 h 5 min»."""
+    sec = max(0, int(sec))
+    if sec < 60:
+        return tr("astatus.span.sec", n=sec)
+    if sec < 3600:
+        return tr("astatus.span.min", n=sec // 60)
+    return tr("astatus.span.hmin", h=sec // 3600, m=sec % 3600 // 60)
+
+
+# StopFailure's ``error`` → last_error kind (hooks reference; a 400 came as
+# «unknown» in a live probe, so the transcript's text decides those).
+_HOOK_ERROR_KINDS = {
+    "rate_limit": "limit",
+    "authentication_failed": "login",
+    "billing_error": "billing",
+    "server_error": "temporary",
+}
+_ERROR_TEXT_KINDS = (
+    ("safeguards", ("safeguards",)),
+    ("login", ("/login", "log in again", "sign in again", "authentication")),
+    ("billing", ("payment", "billing", "past due", "subscription access")),
+    ("limit", ("usage limit", "hit your limit", "rate limit", "limit reached")),
+)
+
+
+def _error_kind(hook_error: str | None, text: str | None) -> str | None:
+    """What kind of failure ended the last turn: needs the user, or passes."""
+    low = (text or "").lower()
+    for kind, needles in _ERROR_TEXT_KINDS:
+        if any(n in low for n in needles):
+            return kind
+    if hook_error in _HOOK_ERROR_KINDS:
+        return _HOOK_ERROR_KINDS[hook_error]
+    return "temporary" if (hook_error or text) else None
+
+
+def _fill_activity(
+    st: AgentStatus, binding: str, rt: AgentRuntime, pane: str | None, sid: str
+) -> None:
+    """``activity`` and the «Now» details from the screen and the turn events."""
+    from . import turn_state
+
+    turn = turn_state.tracker().turn(binding)
+    if pane:
+        st.background = rt.background_commands(pane)
+    if st.state == "idle":
+        failure = turn.failure if turn else None
+        text = _api_errors.get(sid) if sid else None
+        st.last_error = _error_kind(failure[0] if failure else None, text)
+        return
+    if st.state != "working":
+        return
+    screen = rt.screen_activity(pane) if pane else None
+    if turn is not None and turn.is_open and turn.tool:
+        st.tool = (turn.tool[0], turn.tool[2])
+    if screen is not None and screen.kind == "retrying":
+        st.activity, st.retry = "retrying", screen
+    elif (screen is not None and screen.kind == "compacting") or (
+        turn is not None and turn.compacting_since
+    ):
+        st.activity = "compacting"
+    elif st.tool and st.tool[0] in ("Agent", "Task"):
+        st.activity = "subagents"
+    elif st.tool:
+        st.activity = "tool"
+    elif _agents.get(sid):
+        st.activity = "subagents"
+    elif screen is not None:
+        st.activity = screen.kind
+
+
 def write_agent_settings(*, statusline: bool) -> Path | None:
     """Write the --settings file the bot launches its Claude windows with.
 
     It always carries the AskUserQuestion hooks that keep a pending question
-    as data (ask_state.py); with ``statusline`` also our status-line tap
+    as data (ask_state.py) and the turn-event hooks (turn_state.py); with
+    ``statusline`` also our status-line tap
     (usage limits), which keeps the user's own statusLine display options
     (padding) and chains to the user's command, resolved by the tap at run
     time. Rewritten on every launch, so a moved install heals itself. A
@@ -661,10 +813,15 @@ def write_agent_settings(*, statusline: bool) -> Path | None:
     """
     import shlex
 
-    from .hook import _claude_settings_file, _find_kikubot_path, ask_hooks
+    from .hook import _claude_settings_file, _find_kikubot_path, ask_hooks, turn_hooks
 
     kikubot = _find_kikubot_path()
-    settings: dict = {"hooks": ask_hooks(f"{shlex.quote(kikubot)} hook")}
+    command = f"{shlex.quote(kikubot)} hook"
+    # ask_hooks shares one list between its events: copy before extending
+    hooks = {event: list(entries) for event, entries in ask_hooks(command).items()}
+    for event, entries in turn_hooks(command).items():
+        hooks.setdefault(event, []).extend(entries)
+    settings: dict = {"hooks": hooks}
     if statusline:
         try:
             user = json.loads(_claude_settings_file().read_text(encoding="utf-8"))
@@ -1108,6 +1265,7 @@ def build_status(
 
     if pane and rt.permission_modes and state != "waiting":
         st.mode = rt.permission_mode(pane)
+    _fill_activity(st, binding, rt, pane, sid)
     if state == "waiting":
         st.ask = current_ask(binding, pane)  # = pending_ask, from this capture
 

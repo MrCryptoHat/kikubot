@@ -1100,3 +1100,48 @@ class TestStatuslineLaunch:
             KIMI.launch_command("proj")
             == "claude --settings /cfg/kimi.json --name proj"
         )
+
+
+class TestTurnSignals:
+    """What the turn tracker (turn_state.py) gets from each runtime."""
+
+    def test_codex_turn_events_from_its_rollout(self):
+        from kikubot.runtimes import get_runtime
+
+        entries = [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "a"}},
+            {"type": "event_msg", "payload": {"type": "token_count"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "a"}},
+            {"type": "response_item", "payload": {"type": "message"}},
+        ]
+        assert get_runtime("codex").turn_events(entries) == [
+            ("open", "a"),
+            ("close", "a"),
+        ]
+        assert get_runtime("claude").turn_events(entries) == []
+
+    def test_claude_reports_a_turn_ending_api_error_until_a_reply(self):
+        from kikubot.runtimes import get_runtime
+
+        rt = get_runtime("claude")
+        error = {
+            "type": "assistant",
+            "isApiErrorMessage": True,
+            "message": {
+                "model": "<synthetic>",
+                "content": [
+                    {"type": "text", "text": "Please run /login · API Error: 401"}
+                ],
+            },
+        }
+        reply = {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Done."}]},
+        }
+        usage = rt.latest_usage([error])
+        assert (
+            usage is not None
+            and usage.api_error == "Please run /login · API Error: 401"
+        )
+        usage = rt.latest_usage([error, reply])
+        assert usage is not None and usage.api_error == ""

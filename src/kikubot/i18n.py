@@ -106,6 +106,27 @@ STRINGS: dict[str, str] = {
     "mode.unreachable": "Couldn't switch to {mode}: the agent doesn't offer it. Mode now: {current}.",
     "astatus.sec.model": "Model",
     "astatus.sec.agents": "Subagents",
+    "astatus.sec.now": "Now",
+    "astatus.now.tool": "Running",
+    "astatus.now.tool_unnamed": "a tool",
+    "astatus.now.attempt": "attempt {n} of {of}",
+    "astatus.now.next_in": "next in {span}",
+    "astatus.now.compacting": "Compacting the conversation",
+    "astatus.now.background": "Background commands",
+    "astatus.now.error": "Last turn failed",
+    "astatus.retry.network": "No answer from the server, retrying",
+    "astatus.retry.overloaded": "Server overloaded, retrying",
+    "astatus.retry.server": "Server error, retrying",
+    "astatus.retry.rate_limit": "Rate limited, retrying",
+    "astatus.retry.api": "API error, retrying",
+    "astatus.error.temporary": "a server error; sending again should work",
+    "astatus.error.login": "the sign-in expired: run /login",
+    "astatus.error.billing": "a billing or subscription problem",
+    "astatus.error.safeguards": "stopped by safeguards: rewind the conversation",
+    "astatus.error.limit": "the usage limit is reached",
+    "astatus.span.sec": "{n} s",
+    "astatus.span.min": "{n} min",
+    "astatus.span.hmin": "{h} h {m} min",
     "astatus.sec.files": "Files changed ({n})",
     "astatus.agent_unnamed": "Subagent",
     "astatus.running": "running",
@@ -256,11 +277,19 @@ STRINGS.update(
         "bot.window_codex_ready": "✅ Codex started in `{dir}`. If sign-in is needed, a menu with "
         "nav buttons (↑ ↓ ⏎) will pop up shortly — pick “Sign in with "
         "Device Code”; I'll post the sign-in link as a separate message.",
+        "canary.status": "⚠️ {agent} shows a status line the bot doesn't know:\n"
+        "{sample}\n"
+        "While it shows, the bot may misread whether the agent is busy. "
+        "Teach the parser this form (terminal_parser.py) and add a test.",
+        "canary.mismatch": "⚠️ {agent} is mid-turn, but its screen doesn't look busy "
+        "to the bot:\n{sample}\n"
+        "The bot treats it as busy meanwhile. Teach the parser this form "
+        "(terminal_parser.py) and add a test.",
         "runtime.version_changed": "⚠️ {agent} updated itself: {old} → {new}.\n"
         "The bot's screen parsing is pinned to the previous version. "
         "If anything looks off (agent seems stuck, empty Context, "
         "broken edit screenshots) — restart the session and re-verify "
-        "the screen parsing.",
+        "the screen parsing (scripts/probe-states.py).",
         "bot.same_dir_conflict": "⚠️ A {agent} agent from another topic is already running in "
         "`{dir}`. {agent} can't keep two sessions in one folder apart — "
         "replies would cross between topics. Continue in that topic or "

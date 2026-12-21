@@ -580,6 +580,33 @@ async def _check_runtime_versions(bot: Bot) -> None:
             logger.debug("Runtime version check failed for %s: %s", rt.name, e)
 
 
+async def _report_unknown_screens(bot: Bot) -> None:
+    """Tell the notifications chat about screens the parser can't read yet
+    (screen_canary.py): once per shape, a few a day at most."""
+    from ..config import config
+    from .. import screen_canary
+    from ..runtimes import get_runtime
+
+    if not config.notifications_chat_id:
+        return
+    try:
+        for entry in screen_canary.take_unsent():
+            rt = get_runtime(entry.get("runtime") or "claude")
+            version = session_manager.runtime_versions.get(rt.name, "")
+            with background_context():
+                await safe_send(
+                    bot,
+                    config.notifications_chat_id,
+                    tr(
+                        f"canary.{entry.get('kind') or 'status'}",
+                        agent=f"{rt.display_name} {version}".strip(),
+                        sample=entry.get("sample", ""),
+                    ),
+                )
+    except Exception as e:  # noqa: BLE001 — canary must never kill the poll loop
+        logger.debug("Unknown-screen report failed: %s", e)
+
+
 async def _give_window_back(
     bot: Bot, window: TmuxWindow, user_id: int, thread_id: int
 ) -> bool | None:
@@ -746,6 +773,7 @@ async def status_poll_loop(bot: Bot) -> None:
             if now - last_version_check >= RUNTIME_VERSION_CHECK_INTERVAL:
                 last_version_check = now
                 await _check_runtime_versions(bot)
+            await _report_unknown_screens(bot)
 
             # Quiet turns (handlers/quiet_turn.py): deliver the outcome of
             # those that ended — cheap, only bindings in one are captured.

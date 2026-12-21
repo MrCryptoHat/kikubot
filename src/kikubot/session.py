@@ -2034,10 +2034,40 @@ class SessionManager:
         Dispatches to the window's runtime (Claude's status line vs Codex's
         "(Ns • esc to interrupt)" counter), so every "don't barge" call site
         works for both without an ``if codex:`` branch. Empty pane → False.
+        A screen that doesn't read busy still counts as busy while the turn
+        events say a turn runs (turn_state.py): a form the parser doesn't
+        know yet must not read as idle — the bot would type into a live turn.
         """
         if not pane_text:
             return False
-        return get_runtime(self.window_runtime(binding_value)).is_working(pane_text)
+        from . import screen_canary, turn_state
+        from .terminal_parser import is_interactive_ui, screen_sample
+
+        rt = get_runtime(self.window_runtime(binding_value))
+        if rt.is_working(pane_text):
+            screen_canary.clear_mismatch(binding_value)
+            return True
+        tracker = turn_state.tracker()
+        busy = tracker.still_open(
+            binding_value, screen_shows_end=rt.shows_turn_end(pane_text)
+        )
+        turn = tracker.turns.get(binding_value)
+        if (
+            busy
+            and turn is not None
+            and turn.is_open
+            and turn.asking_since is None
+            and not turn.compacting_since
+            and not is_interactive_ui(pane_text)
+        ):
+            # The events say a turn runs; the screen draws it some way the
+            # parser doesn't know. Busy wins, and the form gets reported.
+            screen_canary.note_mismatch(
+                binding_value, rt.name, screen_sample(pane_text)
+            )
+        else:
+            screen_canary.clear_mismatch(binding_value)
+        return busy
 
     def agent_has_queued_input(self, binding_value: str, pane_text: str | None) -> bool:
         """True iff the bound agent shows buffered, not-yet-ingested input.

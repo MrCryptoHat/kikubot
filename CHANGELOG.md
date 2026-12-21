@@ -8,6 +8,22 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Added
 
+- **The bot knows an agent's turn runs without reading the screen.** Claude
+  windows it starts fire async hooks (turn start, tool, end, interrupt, a
+  failed request, compaction) and Codex's rollout marks each turn; a busy
+  form the screen parser doesn't know yet no longer reads as idle. Windows
+  already running get it at their next launch.
+- **What an agent is doing, in the status.** `activity` (thinking, writing,
+  tool, subagents, compacting, retrying), `last_error` with its kind (sign-in,
+  billing, safeguards, limit, temporary) and a «Now» section: the running tool
+  and its time, the retry attempt, background commands —
+  [docs/agent-status-format.md](docs/agent-status-format.md).
+- **Unknown screens get reported.** A status line the parser doesn't know, or
+  a screen that doesn't look busy while the turn runs, is kept in
+  `unknown_screens.json` and told once to the notifications chat.
+- `scripts/probe-states.py [codex]` checks an agent CLI against the parser
+  after an update: a throwaway agent through command, thinking, a silent
+  server, 529s, compaction and Esc.
 - **Agent status in one tap.** With inline mode on (@BotFather `/setinline`),
   `@yourbot` in any chat lists your agents as cards: working or idle, model,
   context fill, mode, branch, session stats, and with

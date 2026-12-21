@@ -66,6 +66,25 @@ def _no_live_tmux_or_docker(monkeypatch):
     monkeypatch.setattr(docker_driver, "_run", _no_docker)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_turn_tracker(tmp_path, monkeypatch):
+    """Each test starts with no turn events and no unknown screens (both
+    modules keep global state)."""
+    from kikubot import turn_state
+
+    monkeypatch.setattr(
+        turn_state, "_tracker", turn_state.TurnTracker(tmp_path / "agent_events.jsonl")
+    )
+    from kikubot import screen_canary
+
+    monkeypatch.setattr(screen_canary, "_entries", {})
+    monkeypatch.setattr(screen_canary, "_mismatch_since", {})
+    monkeypatch.setattr(screen_canary, "_reported", [])
+    monkeypatch.setattr(
+        screen_canary, "_path", lambda: tmp_path / "unknown_screens.json"
+    )
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _reap_isolated_tmux():
     yield

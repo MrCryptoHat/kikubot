@@ -327,9 +327,12 @@ def test_write_agent_settings(tmp_path, monkeypatch):
     assert sl["command"].startswith("/venv/bin/kikubot statusline ")
     assert sl["command"].endswith(f" {config.tmux_session_name}")
     for event in ("PreToolUse", "PostToolUse"):
-        (group,) = settings["hooks"][event]
-        assert group["matcher"] == "AskUserQuestion"
-        assert group["hooks"][0]["command"] == "/venv/bin/kikubot hook"
+        ask, turn = settings["hooks"][event]
+        assert ask["matcher"] == "AskUserQuestion"
+        assert ask["hooks"][0]["command"] == "/venv/bin/kikubot hook"
+        assert turn["hooks"][0]["command"] == "/venv/bin/kikubot hook --turn"
+        assert turn["hooks"][0]["async"] is True
+    assert {"UserPromptSubmit", "Stop", "Interrupt"} <= set(settings["hooks"])
 
 
 def test_agent_settings_without_statusline(tmp_path, monkeypatch):
@@ -340,10 +343,9 @@ def test_agent_settings_without_statusline(tmp_path, monkeypatch):
     path = agent_status.write_agent_settings(statusline=False)
     assert path is not None
     settings = json.loads(path.read_text())
-    assert "statusLine" not in settings and set(settings["hooks"]) == {
-        "PreToolUse",
-        "PostToolUse",
-    }
+    from kikubot.hook import TURN_EVENTS
+
+    assert "statusLine" not in settings and set(settings["hooks"]) == set(TURN_EVENTS)
 
 
 def test_per_model_weekly_limit(env):
@@ -902,3 +904,100 @@ def test_context_shows_real_tokens_of_the_compact_point(env):
     meter = next(s for s in data["sections"] if s["id"] == "context")
     assert meter["caption"] == "112k of 400k, then it compacts"
     assert "112k of 400k, then it compacts" in st.card()
+
+
+# --- activity, last_error and the «Now» rows (status.v1) --------------------
+
+
+def _box(*above: str, footer: str = "  ⏵⏵ auto mode on") -> str:
+    return "\n".join([*above, "─" * 40, "  ❯ ", "─" * 40, footer]) + "\n"
+
+
+def test_a_retrying_agent(env):
+    from kikubot import turn_state
+
+    env.sm.working = True
+    turn_state.tracker().apply(
+        {"ts": NOW - 30, "w": "@5", "ev": "UserPromptSubmit", "pid": "p"}
+    )
+    agent_status.note_pane(
+        "@5", _box("✻ 529 Overloaded · retrying in 15s · attempt 6/10")
+    )
+    st = agent_status.build_status("@5", now=NOW)
+    data = json.loads(st.to_json())
+    assert data["state"] == "working" and data["activity"] == "retrying"
+    (now,) = [s for s in data["sections"] if s["id"] == "now"]
+    assert now["items"] == [
+        {
+            "id": "retry",
+            "label": "Server overloaded, retrying",
+            "value": "attempt 6 of 10, next in 15 s",
+        }
+    ]
+
+
+def test_a_running_tool_and_background_commands(env):
+    from kikubot import turn_state
+
+    env.sm.working = True
+    tr = turn_state.tracker()
+    tr.apply({"ts": NOW - 300, "w": "@5", "ev": "UserPromptSubmit", "pid": "p"})
+    tr.apply(
+        {
+            "ts": NOW - 240,
+            "w": "@5",
+            "ev": "PreToolUse",
+            "pid": "p",
+            "tool": "Bash",
+            "tuid": "t",
+        }
+    )
+    agent_status.note_pane(
+        "@5",
+        _box(
+            "✻ Onioning… (5m 0s · ↓ 104 tokens)",
+            footer="  ⏵⏵ auto mode on · 1 shell · ↓ to manage",
+        ),
+    )
+    data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
+    assert data["activity"] == "tool"
+    (now,) = [s for s in data["sections"] if s["id"] == "now"]
+    assert {i["id"]: i["value"] for i in now["items"]} == {
+        "tool": "Bash · 4 min",
+        "background": "1",
+    }
+
+
+@pytest.mark.parametrize(
+    ("hook_error", "text", "kind"),
+    [
+        ("authentication_failed", None, "login"),
+        ("unknown", "Please run /login · API Error: 401", "login"),
+        ("rate_limit", None, "limit"),
+        (None, "API Error: Opus 5.5's safeguards flagged this session", "safeguards"),
+        (
+            None,
+            "Claude Code can't use your Claude subscription, usually because a payment is past due",
+            "billing",
+        ),
+        ("server_error", None, "temporary"),
+        ("unknown", "API Error: 400 bad request", "temporary"),
+        (None, None, None),
+    ],
+)
+def test_error_kind(hook_error, text, kind):
+    assert agent_status._error_kind(hook_error, text) == kind
+
+
+def test_an_idle_agent_whose_turn_failed(env):
+    env.sm.working = False
+    agent_status.note_pane("@5", _box("∷ API Error: 401 · Please run /login"))
+    agent_status.note_usage(
+        "sid-claude", AgentUsage(api_error="Please run /login · API Error: 401")
+    )
+    data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
+    assert data["state"] == "idle" and data["last_error"] == {"kind": "login"}
+    assert "activity" not in data
+    agent_status.note_usage("sid-claude", AgentUsage(api_error=""))  # a reply came
+    data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
+    assert "last_error" not in data

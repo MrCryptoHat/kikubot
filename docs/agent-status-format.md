@@ -77,6 +77,8 @@ Rules:
 | `runtime` | `claude`, `codex`, `grok`, `glm`, `kimi`, … |
 | `ts` | unix seconds the answer was built |
 | `state` | `working`, `idle`, `waiting` (a question or permission prompt waits for the user), `gone` (no agent running) |
+| `activity` | what a `working` agent does, when known: `thinking`, `writing`, `tool` (a command or tool runs), `subagents`, `compacting`, `retrying` (the agent retries its API: no answer from the server, overloaded, rate-limited; it says so itself and goes on). Absent when the screen doesn't say |
+| `last_error` | `{"kind": …}` while an `idle` agent's last turn ended in an error: `temporary` (a server error, sending again works), `login` (sign-in expired), `billing` (subscription or payment), `safeguards` (stopped by safeguards: rewind the conversation), `limit` (usage limit). Gone once a new turn starts |
 | `model` | the model selected for the session |
 | `voice` | `true` when a voice call from this topic would go through, `false` when not; draw the call button by it, not by `runtime` ([voice-format.md](voice-format.md)). Always sent; a bot from before voice calls sends none |
 | `model_running` | present only when the model that answered last differs from `model` (e.g. after an automatic switch) |
@@ -85,6 +87,17 @@ Rules:
 | `ask` | present while the agent waits on a question: `id`, `kind`, `count` (questions); `kind` `widget` (Claude's AskUserQuestion) adds `step` (the question on screen, from 1; 0 = the review before submitting), `kind` `text` (a poll it wrote) adds `message_id`. No text: fetch it with the [`ask` query](#ask) |
 
 A limit whose window already reset is left out rather than shown stale.
+
+`state` comes from the agent's screen and, for agents the bot started since
+it learned them, from the agent's own turn events (Claude Code hooks,
+Codex's rollout). When the screen draws a busy turn some way the bot doesn't
+know yet, those events keep `state` at `working`.
+
+The details behind `activity` and `last_error` are a `rows` section with id
+`now`, first in `sections`, ready to show as is: the running tool and how
+long it has run («Running: Bash · 4 min»), a retry («Server overloaded,
+retrying: attempt 6 of 10, next in 15 s»), compacting, background commands
+(«Background commands: 1»), the last error.
 
 ### `summary` — the first screen
 

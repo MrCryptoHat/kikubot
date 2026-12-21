@@ -518,6 +518,7 @@ class SessionMonitor:
                 self._pending_tools[session_id] = remaining
             else:
                 self._pending_tools.pop(session_id, None)
+            self._note_turn_events(runtime, session_id, new_entries)
 
             new_messages.extend(self._parsed_to_messages(session_id, parsed_entries))
 
@@ -548,6 +549,23 @@ class SessionMonitor:
             # Per-transcript catch: one unreadable file must not abort the tick.
             logger.debug("Error processing session %s: %s", session_id, e)
         return new_messages
+
+    @staticmethod
+    def _note_turn_events(runtime: Any, session_id: str, entries: list[dict]) -> None:
+        """Hand the turns a transcript starts or ends to turn_state (Codex)."""
+        try:
+            events = runtime.turn_events(entries)
+            if not events:
+                return
+            from . import turn_state
+            from .session import session_manager
+
+            for binding, ws in list(session_manager.window_states.items()):
+                if ws.session_id == session_id:
+                    for kind, turn_id in events:
+                        turn_state.tracker().note_session_turn(binding, kind, turn_id)
+        except Exception as e:  # noqa: BLE001 — status is extra, delivery isn't
+            logger.debug("turn events failed (%s): %s", session_id, e)
 
     async def _backfill_status(
         self, runtime: Any, session_id: str, file_path: Path

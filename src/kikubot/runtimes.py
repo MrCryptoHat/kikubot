@@ -78,6 +78,12 @@ from .terminal_parser import (
     has_codex_queued_messages,
     has_grok_queued_messages,
     has_queued_messages,
+    ScreenActivity,
+    background_commands,
+    claude_screen_activity,
+    claude_turn_ended,
+    codex_screen_activity,
+    codex_turn_ended,
     is_claude_working,
     is_codex_working,
     is_grok_working,
@@ -275,6 +281,9 @@ class AgentUsage:
     edited_files: tuple[str, ...] = ()
     # Subagent lifecycle, in order: ("start", key, description) / ("done", key, "").
     agent_events: tuple[tuple[str, str, str], ...] = ()
+    # The newest turn-ending API error in the batch («API Error: …», «Please
+    # run /login»); "" when a normal reply came after one; None: not said.
+    api_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -814,6 +823,32 @@ class AgentRuntime(abc.ABC):
         """
         return is_claude_working(pane_text)
 
+    def shows_turn_end(self, pane_text: str) -> bool:
+        """The screen positively shows the last turn over.
+
+        turn_state.py closes a turn its events left open (an end event
+        missed) on this, so only evidence counts — a done marker, an
+        interrupt note — never «nothing busy drawn». Default: Claude Code's.
+        """
+        return claude_turn_ended(pane_text)
+
+    def screen_activity(self, pane_text: str) -> ScreenActivity | None:
+        """What a busy pane says the agent is doing (retrying, compacting…).
+
+        ``None`` when the screen doesn't say. Default: Claude Code's status line.
+        """
+        return claude_screen_activity(pane_text)
+
+    def background_commands(self, pane_text: str) -> int | None:
+        """Background commands the agent's footer reports, or None."""
+        return background_commands(pane_text)
+
+    def turn_events(self, raw_entries: list[dict]) -> list[tuple[str, str]]:
+        """``("open"|"close", turn_id)`` for turns these transcript lines
+        start or end, in order (turn_state.py). Default: none — Claude's
+        come from hooks."""
+        return []
+
     def transcript_entry(self, entry: dict) -> dict | None:
         """The part of a transcript entry ``turn_result`` reads, or None to drop
         it: a call keeps a turn's entries in memory, and a tool result or an
@@ -1140,6 +1175,7 @@ class ClaudeRuntime(AgentRuntime):
         files, events = _claude_activity(raw_entries, self.edit_tool_names)
         tokens: int | None = None
         model: str | None = None
+        api_error: str | None = None
         for raw in raw_entries:
             t = _entry_context_tokens(raw)
             if t is not None:
@@ -1147,11 +1183,40 @@ class ClaudeRuntime(AgentRuntime):
                 m = (raw.get("message") or {}).get("model")
                 if isinstance(m, str) and m and not m.startswith("<"):
                     model = m
-        if tokens is None and model is None and not files and not events:
+            if raw.get("type") == "assistant":
+                text = _first_text(raw)
+                if raw.get("isApiErrorMessage") is True:
+                    api_error = (text or "API Error")[:300]
+                elif text:
+                    api_error = ""
+        if (
+            tokens is None
+            and model is None
+            and not files
+            and not events
+            and api_error is None
+        ):
             return None
         return AgentUsage(
-            context_tokens=tokens, model=model, edited_files=files, agent_events=events
+            context_tokens=tokens,
+            model=model,
+            edited_files=files,
+            agent_events=events,
+            api_error=api_error,
         )
+
+
+def _first_text(raw: dict) -> str:
+    """The first text block of a Claude transcript message."""
+    content = (raw.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    for block in content if isinstance(content, list) else ():
+        if isinstance(block, dict) and block.get("type") == "text":
+            text = block.get("text")
+            if isinstance(text, str) and text.strip():
+                return text
+    return ""
 
 
 class CodexRuntime(AgentRuntime):
@@ -1270,6 +1335,32 @@ class CodexRuntime(AgentRuntime):
         # Codex has no ─ chrome separator for is_claude_working to anchor on;
         # its status line carries a distinctive "(Ns • esc to interrupt)" counter.
         return is_codex_working(pane_text)
+
+    def shows_turn_end(self, pane_text: str) -> bool:
+        return codex_turn_ended(pane_text)
+
+    def screen_activity(self, pane_text: str) -> ScreenActivity | None:
+        return codex_screen_activity(pane_text)
+
+    def turn_events(self, raw_entries: list[dict]) -> list[tuple[str, str]]:
+        # The rollout's event_msg task_started / task_complete pair per turn,
+        # keyed by turn_id (0.179). An interrupted turn may leave no
+        # task_complete: turn_state closes it on the screen's «Worked for».
+        out: list[tuple[str, str]] = []
+        for entry in raw_entries:
+            if entry.get("type") != "event_msg":
+                continue
+            payload = entry.get("payload")
+            if not isinstance(payload, dict):
+                continue
+            kind = payload.get("type")
+            turn_id = payload.get("turn_id")
+            turn_id = turn_id if isinstance(turn_id, str) else ""
+            if kind == "task_started":
+                out.append(("open", turn_id))
+            elif kind in ("task_complete", "turn_aborted"):
+                out.append(("close", turn_id))
+        return out
 
     def has_queued_input(self, pane_text: str) -> bool:
         # Codex's "Messages to be submitted after next tool call" hint (its
@@ -1559,6 +1650,15 @@ class GrokRuntime(AgentRuntime):
         # Grok has no ─ chrome separator; its status row's "⇣<tokens> …
         # [stop]" right side is the busy signal.
         return is_grok_working(pane_text)
+
+    def shows_turn_end(self, pane_text: str) -> bool:
+        return False  # not probed on grok 1.x
+
+    def screen_activity(self, pane_text: str) -> ScreenActivity | None:
+        return None
+
+    def background_commands(self, pane_text: str) -> int | None:
+        return None
 
     def has_queued_input(self, pane_text: str) -> bool:
         # Grok's "Queued · Enter to send now" hint (analog of Claude's

@@ -5,7 +5,10 @@ mapping in <KIKUBOT_DIR>/session_map.json, and to hand the starting session
 kikubot's agent briefing (the `(send file: …)` / `(send photo: …)` protocol) as SessionStart
 context. On PreToolUse/PostToolUse of AskUserQuestion (registered only in the
 --settings file of the bot's own windows) it keeps the pending question in
-<KIKUBOT_DIR>/asks/<session_id>.json (see ask_state.py). Also provides `--install` to auto-configure the hook in Claude
+<KIKUBOT_DIR>/asks/<session_id>.json (see ask_state.py). With ``--turn``
+(same file, ``TURN_EVENTS``, async) it appends the event to
+<KIKUBOT_DIR>/agent_events.jsonl, which tells turn_state.py whether a turn
+runs. Also provides `--install` to auto-configure the hook in Claude
 Code's settings.json (honours CLAUDE_CONFIG_DIR, default ~/.claude).
 
 This module must NOT import config.py (which requires TELEGRAM_BOT_TOKEN),
@@ -26,6 +29,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -200,6 +204,39 @@ def _emit_agent_brief(role: str | None = None, source: str = "") -> None:
 
 _ASK_TOOL = "AskUserQuestion"
 _ASK_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
+
+# The events turn_state.py reads to tell whether a turn runs, independent of
+# how the screen draws it (probed live on Claude Code 2.1.353). Registered
+# async in the bot's own --settings file only: they never hold the agent up,
+# and a session the bot didn't start records nothing. Every event of a turn
+# carries its prompt_id, which is what makes async ordering safe.
+TURN_EVENTS = (
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Stop",
+    "StopFailure",
+    "Interrupt",
+    "PreCompact",
+    "PostCompact",
+    "Notification",
+    "SessionEnd",
+)
+TURN_EVENTS_FILE = "agent_events.jsonl"
+# Payload field → its key in the record. Small strings only: tool input and
+# output never reach the file.
+_TURN_FIELDS = {
+    "prompt_id": "pid",
+    "tool_name": "tool",
+    "tool_use_id": "tuid",
+    "notification_type": "nt",
+    "error": "err",
+    "reason": "why",
+    "source": "src",
+    "trigger": "trig",
+}
 _TOOL_USE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 
 
@@ -242,6 +279,62 @@ def _note_ask(payload: dict, session_id: str, event: str) -> None:
             path.unlink(missing_ok=True)
     except OSError as e:
         logger.warning("Cannot update %s: %s", path, e)
+
+
+def turn_hooks(command: str) -> dict:
+    """The ``hooks`` block that records turn events, for a --settings file."""
+    hook = {"type": "command", "command": f"{command} --turn", "async": True}
+    return {event: [{"hooks": [dict(hook)]}] for event in TURN_EVENTS}
+
+
+def _note_turn(payload: dict, session_id: str, event: str, ts: float) -> None:
+    """Append one turn event of a pane in kikubot's tmux session.
+
+    One short line per event, O_APPEND: lines from hooks running at once
+    never interleave. ``ts`` is taken when the hook process starts.
+    """
+    pane_id = os.environ.get("TMUX_PANE", "")
+    if not pane_id or event not in TURN_EVENTS:
+        return
+    try:
+        out = subprocess.run(
+            [
+                "tmux",
+                "display-message",
+                "-t",
+                pane_id,
+                "-p",
+                "#{session_name}:#{window_id}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return
+    name, _, window_id = out.rpartition(":")
+    if name != _kikubot_tmux_session_name() or not window_id.startswith("@"):
+        return
+    row: dict = {"ts": round(ts, 3), "w": window_id, "sid": session_id, "ev": event}
+    for key, short in _TURN_FIELDS.items():
+        value = payload.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 100:
+            row[short] = value
+    from .utils import kikubot_dir
+
+    line = (json.dumps(row, separators=(",", ":")) + "\n").encode()
+    try:
+        fd = os.open(
+            kikubot_dir() / TURN_EVENTS_FILE,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+            0o600,
+        )
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        logger.warning("Cannot record turn event %s: %s", event, e)
 
 
 def ask_hooks(command: str) -> dict:
@@ -686,6 +779,7 @@ def _preload_dotenv_for_install() -> None:
 
 def hook_main() -> None:
     """Process a Claude Code hook event from stdin, or (un)install the hook."""
+    started = time.time()  # before anything slow: it orders the turn events
     # Configure logging for the hook subprocess (main.py logging doesn't apply
     # here). Default WARNING, not DEBUG: once installed the hook fires on
     # EVERY Claude session on the machine, and per-event debug chatter would
@@ -714,6 +808,7 @@ def hook_main() -> None:
         action="store_true",
         help="Remove the hook from Claude Code's settings.json",
     )
+    parser.add_argument("--turn", action="store_true", help=argparse.SUPPRESS)
     # Parse only known args to avoid conflicts with stdin JSON
     args, _ = parser.parse_known_args(sys.argv[2:])
 
@@ -752,6 +847,10 @@ def hook_main() -> None:
     # Validate session_id format
     if not _UUID_RE.match(session_id):
         logger.warning("Invalid session_id format: %s", session_id)
+        return
+
+    if args.turn:
+        _note_turn(payload, session_id, event, started)
         return
 
     if event in _ASK_EVENTS:

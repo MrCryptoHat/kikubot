@@ -3,6 +3,10 @@
 import pytest
 
 from kikubot.terminal_parser import (
+    background_commands,
+    claude_screen_activity,
+    claude_turn_ended,
+    codex_turn_ended,
     composer_holds_text,
     detect_model_switch,
     extract_bash_output,
@@ -1711,3 +1715,117 @@ class TestComposerHoldsText:
 
     def test_no_box_drawn_is_not_held(self):
         assert composer_holds_text("Do you trust this folder?\n❯ 1. Yes", "x") is False
+
+
+# ── what a busy screen says / that a turn is over (turn_state) ───────────
+
+
+class TestScreenActivity:
+    @pytest.mark.parametrize(
+        ("status", "kind", "reason", "attempt", "of", "wait"),
+        [
+            (
+                "✻ 529 Overloaded · retrying in 5s · attempt 5/10",
+                "retrying",
+                "overloaded",
+                5,
+                10,
+                5,
+            ),
+            (
+                "✻ 500 Internal server error · retrying in 15s · attempt 7/10",
+                "retrying",
+                "server",
+                7,
+                10,
+                15,
+            ),
+            (
+                "✻ API error · retrying in 22s · attempt 2/10",
+                "retrying",
+                "api",
+                2,
+                10,
+                22,
+            ),
+            (
+                "✻ Waiting for API response · will retry in 4m 7s · check your network",
+                "retrying",
+                "network",
+                None,
+                None,
+                247,
+            ),
+            ("✻ Compacting conversation… (8s)", "compacting", "", None, None, None),
+            (
+                "✢ Coalescing… (20s · ↓ 2.1k tokens · still thinking with xhigh effort)",
+                "thinking",
+                "",
+                None,
+                None,
+                None,
+            ),
+            (
+                "✻ Forging… (1m 2s · ↓ 3.4k tokens · thought for 34s)",
+                "writing",
+                "",
+                None,
+                None,
+                None,
+            ),
+        ],
+    )
+    def test_claude_status_lines(self, status, kind, reason, attempt, of, wait):
+        act = claude_screen_activity(_pane(status))
+        assert act is not None
+        assert (act.kind, act.reason, act.attempt, act.of, act.next_in_sec) == (
+            kind,
+            reason,
+            attempt,
+            of,
+            wait,
+        )
+
+    def test_idle_says_nothing(self):
+        assert claude_screen_activity(_pane("✻ Cooked for 12s")) is None
+        assert claude_screen_activity(_pane()) is None
+
+
+class TestTurnEnded:
+    @pytest.mark.parametrize(
+        "above",
+        [
+            ("✻ Cooked for 5s · done 11:34 PM",),
+            (
+                "● Waiting 60 seconds",
+                "  ⎿  Interrupted · What should Claude do instead?",
+            ),
+            ("∷ API Error: 500 Internal server error. This is a server-side issue",),
+        ],
+    )
+    def test_claude_shows_the_end(self, above):
+        assert claude_turn_ended(_pane(*above)) is True
+
+    def test_claude_busy_or_blank_is_not_an_end(self):
+        assert claude_turn_ended(_pane("✶ Orbiting… (3s · ↓ 12 tokens)")) is False
+        assert claude_turn_ended(_pane()) is False
+
+    def test_codex_shows_the_end(self):
+        pane = _CODEX_IDLE.rstrip("\n") + "\n▸ Worked for 1m 4s • 11:30 PM\n"
+        assert codex_turn_ended(pane) is True
+        assert codex_turn_ended(_CODEX_WORKING) is False
+
+
+class TestBackgroundCommands:
+    @pytest.mark.parametrize(
+        ("line", "count"),
+        [
+            ("✻ Cooked for 5s · done 11:34 PM · 1 shell still running", 1),
+            ("  ⏵⏵ auto mode on · 4 shells, 1 monitor", 4),
+            ("  ⏵⏵ auto mode on · 1 shell · ↓ to manage", 1),
+            ("◦ Working (15s • esc to interrupt) · 1 background terminal running", 1),
+            ("  Ran 2 shell commands", None),
+        ],
+    )
+    def test_counts(self, line, count):
+        assert background_commands(line) == count

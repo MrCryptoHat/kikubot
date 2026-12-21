@@ -1171,6 +1171,157 @@ def is_codex_working(pane_text: str) -> bool:
     return bool(_CODEX_WORKING_RE.search("\n".join(lines[-15:])))
 
 
+# --- what a busy agent is doing / that its turn is over (turn_state.py) -----
+
+# Claude Code's interrupt note and a turn's final API error, just above the
+# input box (2.1.353, probed live): «⎿  Interrupted · What should Claude do
+# instead?», «∷ API Error: 500 Internal server error. …».
+_CLAUDE_TURN_END_RE = re.compile(
+    r"^\s*(?:⎿\s*Interrupted\b|∷?\s*API Error:)", re.IGNORECASE
+)
+_CODEX_TURN_END_RE = re.compile(r"^\s*(?:▸\s*)?Worked for \d", re.IGNORECASE)
+
+
+def _above_input_box(pane_text: str, rows: int = 6) -> list[str]:
+    """The last non-blank lines above Claude Code's input box."""
+    lines = pane_text.split("\n")
+    for i in range(max(0, len(lines) - 12), len(lines)):
+        if _is_chrome_separator(lines[i].strip()):
+            return [ln for ln in lines[:i] if ln.strip()][-rows:]
+    return []
+
+
+def screen_sample(pane_text: str, rows: int = 4) -> str:
+    """The few lines that say what an agent is doing, for screen_canary:
+    above Claude Code's input box, else the pane's last non-blank lines."""
+    lines = (
+        _above_input_box(pane_text, rows)
+        or [ln for ln in pane_text.split("\n") if ln.strip()][-rows:]
+    )
+    return "\n".join(ln.rstrip()[:160] for ln in lines)
+
+
+def claude_turn_ended(pane_text: str) -> bool:
+    """The screen positively shows Claude's last turn over.
+
+    The done marker («✻ Cooked for 12s»), the interrupt note or a final
+    API error right above the input box. Absence proves nothing: a frame
+    between two renders shows none of them.
+    """
+    if not pane_text:
+        return False
+    status = parse_status_line(pane_text)
+    if status is not None and _DONE_FORM_RE.match(status):
+        return True
+    return any(_CLAUDE_TURN_END_RE.match(ln) for ln in _above_input_box(pane_text, 3))
+
+
+def codex_turn_ended(pane_text: str) -> bool:
+    """The screen shows Codex's turn over: «▸ Worked for 1m 4s • 11:30 PM»."""
+    if not pane_text or is_codex_working(pane_text):
+        return False
+    return any(_CODEX_TURN_END_RE.match(ln) for ln in pane_text.split("\n")[-15:])
+
+
+@dataclass(frozen=True)
+class ScreenActivity:
+    """What a busy agent's screen says it is doing (status.v1 ``activity``)."""
+
+    kind: str  # retrying | compacting | thinking | writing
+    reason: str = ""  # retrying: network | overloaded | server | rate_limit | api
+    attempt: int | None = None
+    of: int | None = None
+    next_in_sec: int | None = None
+
+
+# «529 Overloaded · retrying in 5s · attempt 5/10», «API error · retrying in
+# 22s · attempt 2/10», «Connection refused … · retrying in 3s · attempt 1/10»
+# and «Waiting for API response · will retry in 4m 7s · check your network».
+_RETRY_IN_RE = re.compile(
+    r"retry(?:ing)? in (?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+)\s*s)?",
+    re.IGNORECASE,
+)
+_ATTEMPT_RE = re.compile(r"attempt (\d+)\s*/\s*(\d+)", re.IGNORECASE)
+# The phrases rotate on a clock («still thinking», «thinking more», «deep in
+# thought»), so they say only that it's the thinking phase, never progress.
+_THINKING_RE = re.compile(r"\b(?:thinking|deep in thought)\b(?! for)", re.IGNORECASE)
+_CODEX_RETRY_RE = re.compile(r"Reconnecting|waiting to retry", re.IGNORECASE)
+
+
+def _retry_reason(status: str) -> str:
+    low = status.lower()
+    if "overloaded" in low or low.startswith("529"):
+        return "overloaded"
+    if "waiting for api response" in low or "connection" in low or "network" in low:
+        return "network"
+    if "rate limit" in low or low.startswith("429"):
+        return "rate_limit"
+    if low[:1].isdigit() and low[:1] == "5":
+        return "server"
+    return "api"
+
+
+def claude_screen_activity(pane_text: str) -> ScreenActivity | None:
+    """What Claude's status line says, for a pane that reads busy."""
+    status = parse_status_line(pane_text) if pane_text else None
+    if not status or _DONE_FORM_RE.match(status):
+        return None
+    if _RETRY_FORM_RE.search(status):
+        m = _RETRY_IN_RE.search(status)
+        wait = None
+        if m and any(m.groups()):
+            h, mi, se = (int(g) if g else 0 for g in m.groups())
+            wait = h * 3600 + mi * 60 + se
+        a = _ATTEMPT_RE.search(status)
+        return ScreenActivity(
+            "retrying",
+            reason=_retry_reason(status),
+            attempt=int(a.group(1)) if a else None,
+            of=int(a.group(2)) if a else None,
+            next_in_sec=wait,
+        )
+    if status.lower().startswith("compacting"):
+        return ScreenActivity("compacting")
+    if _THINKING_RE.search(status):
+        return ScreenActivity("thinking")
+    if _LIVE_COUNTER_RE.search(status):
+        return ScreenActivity("writing")
+    return None
+
+
+def codex_screen_activity(pane_text: str) -> ScreenActivity | None:
+    """Codex says little: only a reconnect is worth telling apart."""
+    if not pane_text:
+        return None
+    tail = "\n".join(pane_text.split("\n")[-15:])
+    if _CODEX_RETRY_RE.search(tail):
+        return ScreenActivity("retrying", reason="network")
+    return None
+
+
+# «✻ Cooked for 5s · done 11:34 PM · 1 shell still running» above the input
+# box, «⏵⏵ auto mode on · 1 shell · ↓ to manage» / «· 4 shells, 1 monitor»
+# in the footer; Codex: «· 1 background terminal running».
+_BACKGROUND_RE = re.compile(
+    r"(\d+) shells? still running"
+    r"|·\s*(\d+) shells?(?=\s*(?:,|·|$))"
+    r"|(\d+) background terminals? running",
+    re.IGNORECASE,
+)
+
+
+def background_commands(pane_text: str) -> int | None:
+    """How many background commands the agent's footer reports, if any."""
+    if not pane_text:
+        return None
+    counts = [
+        int(next(g for g in m.groups() if g))
+        for ln in pane_text.split("\n")[-12:]
+        for m in _BACKGROUND_RE.finditer(ln)
+    ]
+    return max(counts) if counts else None
+
+
 def is_tui_ready(pane_text: str) -> bool:
     """True iff Claude Code's input box has rendered anywhere in the pane.
 
@@ -1293,6 +1444,9 @@ _UNRECOGNIZED_STATUS_LOG_INTERVAL = 3600.0
 
 
 def _warn_unrecognized_status(status: str) -> None:
+    from . import screen_canary
+
+    screen_canary.note("status", "claude", status)
     now = time.monotonic()
     key = status[:80]
     # No 0.0 default: monotonic() counts from boot, so on a machine up
