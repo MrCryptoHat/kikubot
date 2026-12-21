@@ -47,11 +47,12 @@ MAX_OPTIONS = 10
 MAX_WORDS = 4
 _LABEL_CHARS = 44
 
-_QUESTION_RE = re.compile(
-    r"^\s*(?:\*\*)?(\d{1,2})\.\s+(.*?\?)(?:\*\*)?"
-    r"\s*(\((?:можно несколько|several|multiple)[^)]*\))?\s*$",
-    re.IGNORECASE,
+_NUMBERED_RE = re.compile(r"^\s*(?:\*\*)?(\d{1,2})\.\s+(.+?)\s*$")
+_MULTI_RE = re.compile(
+    r"\s*\((?:можно несколько|several|multiple)[^)]*\)", re.IGNORECASE
 )
+# A «?» that ends a sentence: not one inside a word or a link («a?b=1»).
+_ASKS_RE = re.compile(r"\?(?=[\s*]|$)")
 _OPTION_RE = re.compile(r"^\s*[-•*]\s+([A-ZА-ЯЁ])[.)]\s+(.+?)\s*$")
 # A go-ahead the agent waits for: Скажи «залей», Жду «ок» или «154», Say «go».
 _VERB_RE = re.compile(
@@ -179,6 +180,28 @@ def _plain(text: str) -> str:
     return " ".join(_CODE_RE.sub(r"\1", text).replace("**", "").split())
 
 
+def _question(line: str) -> tuple[int, str, bool] | None:
+    """(number, text, several) of a question line, else None.
+
+    A numbered line that asks: a «?» at its end or mid-line with a remark
+    after it («Now or later? It stops 10 sessions.»; the text keeps the
+    remark). One inside inline code, quotes or brackets is a quotation (a
+    numbered list item «Pay first? No, …») and asks nothing. The
+    several-answers mark may sit anywhere.
+    """
+    m = _NUMBERED_RE.match(line)
+    if not m:
+        return None
+    body = m.group(2)
+    several = _MULTI_RE.search(body)
+    if several:
+        body = body[: several.start()] + body[several.end() :]
+    bare = _CODE_RE.sub("", body)
+    if not any(not _inside(bare[: q.start()]) for q in _ASKS_RE.finditer(bare)):
+        return None
+    return int(m.group(1)), _plain(body), bool(several)
+
+
 def parse(text: str) -> Poll | None:
     """The poll in an agent's reply, or None when there is none to answer.
 
@@ -212,14 +235,15 @@ def parse(text: str) -> Poll | None:
         if _ADVICE_RE.match(line):
             advised = True
         words += _go_ahead_words(line)
-        mq = _QUESTION_RE.match(line)
-        if mq:
+        asked = _question(line)
+        if asked:
             flush()
+            number, question, several = asked
             current = {
-                "number": int(mq.group(1)),
-                "text": _plain(mq.group(2)),
+                "number": number,
+                "text": question,
                 "options": [],
-                "multi": bool(mq.group(3)),
+                "multi": several,
             }
             continue
         mo = _OPTION_RE.match(line)

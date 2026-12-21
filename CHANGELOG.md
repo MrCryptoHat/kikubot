@@ -121,6 +121,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- A poll question with a remark after its «?» («Now or later? It stops 10
+  sessions.») got no buttons, and its options none either: the question had
+  to end the line. A «?» inside quotes, brackets or inline code still asks
+  nothing.
 - A voice call the bot ends itself (a restart, the 2-hour cap) no longer
   leaves the voice talking with no agent behind it: the voice first tells
   the user the call is over. Ending the relay never hung up the phone's

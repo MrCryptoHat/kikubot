@@ -42,6 +42,35 @@ class TestParse:
         assert poll.questions[2].options == ()
         assert poll.advised and poll.words == ("залей",)
 
+    def test_a_remark_after_the_question_mark(self):
+        # The «?» need not end the line, nor the line start with a word.
+        poll = parse(
+            "1. Back up the keys tonight?\n- A. Yes\n- B. Not yet\n"
+            "2. `app` → `app-2`: rename the folder now or later? It stops"
+            " ~10 sessions.\n- A. Later\n- B. Now\n"
+            "3. **Which ones?** (several) Pick any.\n- A. One\n- B. Two"
+        )
+        assert poll is not None
+        assert [(q.text, len(q.options), q.multi) for q in poll.questions] == [
+            ("Back up the keys tonight?", 2, False),
+            (
+                "app → app-2: rename the folder now or later? It stops ~10 sessions.",
+                2,
+                False,
+            ),
+            ("Which ones? Pick any.", 2, True),
+        ]
+
+    def test_a_quoted_question_mark_asks_nothing(self):
+        # A list item quoting a question, before the poll, isn't question 2.
+        poll = parse(
+            "1. **Header:** the user's words.\n"
+            "2. **Answers:** «Pay first? No, a bet of your own.»\n\n"
+            "1. Which?\n- A. One\n- B. Two"
+        )
+        assert poll is not None
+        assert [q.text for q in poll.questions] == ["Which?"]
+
     def test_english_letters_and_several(self):
         poll = parse("1. Which?\n- A. One\n- B. Two\n2. And? (several)\n- A. X\n- B. Y")
         assert poll is not None and poll.questions[1].multi and not poll.advised
@@ -86,6 +115,9 @@ class TestParse:
             "```\n1. Which?\n- A. One\n- B. Two\n```",
             # a letter twice
             "1. Which?\n- A. One\n- A. Two",
+            # a «?» inside inline code or a link doesn't ask
+            "1. Run `ls?` now\n- A. One\n- B. Two",
+            "1. Open https://example.com/a?b=1 now\n- A. One\n- B. Two",
         ],
     )
     def test_no_poll(self, text):
