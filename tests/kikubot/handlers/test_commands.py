@@ -420,6 +420,15 @@ class TestTopicRenamed:
         assert sm.topic_window_name(1, 42) == "gym"
 
     @pytest.mark.asyncio
+    async def test_a_new_shape_title_names_the_agent_as_before(self, sm):
+        # «P ✚ x» is the topic of agent «P-x», «R 🌳 t» of «R · t».
+        await self._rename(sm, "My App ✚ notes")
+        assert sm.topic_window_name(1, 42) == "My App-notes"
+        assert sm.topic_titles["1:42"] == "My App ✚ notes"
+        await self._rename(sm, "My App 🌳 fix login")
+        assert sm.topic_window_name(1, 42) == "My App · fix login"
+
+    @pytest.mark.asyncio
     async def test_docker_binding_renames_no_tmux_window(self, sm):
         sm.bind_thread(1, 42, "docker:assistant", window_name="assistant")
         rename = await self._rename(sm, "Helper")

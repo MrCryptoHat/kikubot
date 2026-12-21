@@ -78,15 +78,13 @@ from .message_sender import PARSE_MODE, safe_reply
 from ..screenshot import text_to_image
 from ..config import config
 from ..docker_driver import docker_driver
-from .. import plugins
+from .. import plugins, topic_titles
 from ..i18n import tr
 from ..runtimes import default_runtime, get_runtime
 from ..session import TOPIC_ROLE_MAX_CHARS, session_manager
 from ..terminal_parser import is_interactive_ui
 from ..tmux_manager import tmux_manager
 from ..transcript_parser import TranscriptParser
-from ..worktrees import TOPIC_MARK as WT_TOPIC_MARK
-from .siblings import SIBLING_TOPIC_MARK
 from ..voice import providers as voice_providers
 
 logger = logging.getLogger(__name__)
@@ -2320,6 +2318,8 @@ async def topic_created_handler(
     chat = update.effective_chat
     if chat and chat.id != user.id:
         session_manager.set_group_chat_id(user.id, thread_id, chat.id)
+    # Its exact title: a ➕/🌳 topic made from this one starts with it.
+    session_manager.set_topic_title(user.id, thread_id, name)
 
     await _try_auto_bind_topic(user.id, thread_id, name, msg, context)
 
@@ -2347,9 +2347,10 @@ async def topic_edited_handler(
     # The new name is what the topic's agent goes by from now on: in this
     # window and in every later one (topic_window_name), so a revive or a
     # restart can't bring the old name back. Recorded unbound too, since
-    # the Bot API never tells us a topic's name again.
-    name = new_name.strip().removeprefix(SIBLING_TOPIC_MARK)
-    name = name.removeprefix(WT_TOPIC_MARK).strip()
+    # the Bot API never tells us a topic's name again. «P ✚ x» and «➕ P-x»
+    # both name the agent «P-x» (topic_titles).
+    session_manager.set_topic_title(user.id, thread_id, new_name.strip())
+    name = topic_titles.agent_name(new_name)
     if name:
         session_manager.set_topic_agent_name(user.id, thread_id, name)
 

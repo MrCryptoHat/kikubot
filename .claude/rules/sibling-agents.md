@@ -13,8 +13,9 @@ paths:
 shares the parent's files verbatim and only gets its own session and topic.
 Tmux parent → another window on the same cwd (plain `@<id>`, no new
 machinery). Docker parent → another Claude Code **in the same container**:
-binding `docker:<agent>/<slug>`, tmux session `claude-<slug>`, topic
-`<agent>-<slug>`.
+binding `docker:<agent>/<slug>`, tmux session `claude-<slug>`, agent name
+`<agent>-<slug>`. The topic's title is built in `topic_titles.py`: a client
+app groups topics by it, so a new title shape goes through there.
 
 ## The container contract (works on an unmodified image)
 

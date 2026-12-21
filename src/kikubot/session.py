@@ -46,6 +46,7 @@ from .docker_driver import (
 from .pane_screen import PaneScreen
 from .runtimes import AgentRuntime, get_runtime
 from .terminal_keys import CLEAR_KEY, EXIT_KEYS, FINAL_KEYS, KeyToken, exit_armed
+from . import topic_titles
 from .tmux_manager import TmuxReadError, tmux_manager
 from .transcript_parser import TranscriptParser
 from .utils import (
@@ -390,6 +391,10 @@ class SessionManager:
     # API can't read a topic's title back, so it is recorded at creation and
     # on every rename (any topic: a renamed main topic keeps its new name too).
     topic_agent_names: dict[str, str] = field(default_factory=dict)
+    # "user:thread" -> the topic's title as last seen: set by the bot, or
+    # created/renamed while it ran. The Bot API never tells it otherwise; a
+    # sibling's or worktree's title starts with its project's (topic_titles).
+    topic_titles: dict[str, str] = field(default_factory=dict)
     # The conversations each topic has run ("user_id:thread_id" → session
     # ids, newest first, at most TOPIC_SESSIONS_MAX), kept after its window
     # is gone. The window's own state dies with the window (the boot sweep
@@ -574,6 +579,7 @@ class SessionManager:
             "stopped_docker_agents": sorted(self.stopped_docker_agents),
             "sub_agent_topics": sorted(self.sub_agent_topics),
             "topic_agent_names": dict(sorted(self.topic_agent_names.items())),
+            "topic_titles": dict(sorted(self.topic_titles.items())),
             "topic_sessions": {
                 k: list(v) for k, v in sorted(self.topic_sessions.items())
             },
@@ -811,6 +817,9 @@ class SessionManager:
                     str(k): str(v)
                     for k, v in state.get("topic_agent_names", {}).items()
                 }
+                self.topic_titles = {
+                    str(k): str(v) for k, v in state.get("topic_titles", {}).items()
+                }
                 self.topic_sessions = {}
                 for k, ids in state.get("topic_sessions", {}).items():
                     # A plain id: a state file from before the history.
@@ -898,6 +907,7 @@ class SessionManager:
                 self.stopped_docker_agents = set()
                 self.sub_agent_topics = set()
                 self.topic_agent_names = {}
+                self.topic_titles = {}
                 self.topic_sessions = {}
                 self.topic_roles = {}
                 self.reaction_ack_enabled = config.reaction_ack_default
@@ -1302,6 +1312,23 @@ class SessionManager:
         """Record the name this topic's agent goes by (see topic_window_name)."""
         self.topic_agent_names[f"{user_id}:{thread_id}"] = name
         self._save_state()
+
+    def set_topic_title(self, user_id: int, thread_id: int, title: str) -> None:
+        """Record a topic's title as just set (see ``topic_titles``)."""
+        key = f"{user_id}:{thread_id}"
+        if title and self.topic_titles.get(key) != title:
+            self.topic_titles[key] = title
+            self._save_state()
+
+    def project_title(self, user_id: int, thread_id: int | None, fallback: str) -> str:
+        """The project part for a topic made from this one (➕, 🌳): its title's
+        left part, else ``fallback`` (the agent or folder name) when the bot
+        never saw the title."""
+        if thread_id is None:
+            return fallback
+        key = f"{user_id}:{thread_id}"
+        known = self.topic_titles.get(key) or self.topic_agent_names.get(key)
+        return topic_titles.project(known) if known else fallback
 
     def topic_window_name(self, user_id: int, thread_id: int | None) -> str | None:
         """The window name for this topic's agent: its title without the mark.

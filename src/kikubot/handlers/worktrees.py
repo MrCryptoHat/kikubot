@@ -35,6 +35,7 @@ from telegram import (
 from telegram.constants import KeyboardButtonStyle
 from telegram.ext import ContextTypes
 
+from .. import topic_titles
 from .. import worktrees as wtc
 from ..config import config
 from ..i18n import tr
@@ -165,6 +166,7 @@ async def provision_worktree_agent(
     base_repo: Path,
     repo_name: str,
     task_title: str,
+    parent_thread: int | None = None,
 ) -> tuple[bool, str]:
     """Create the worktree and its topic. Returns (ok, message).
 
@@ -187,12 +189,16 @@ async def provision_worktree_agent(
     branch = wtc.branch_name(slug)
     wt_path = wtc.worktree_path(repo_name, slug)
 
-    topic_name = f"{wtc.TOPIC_MARK} {wtc.agent_name(repo_name, task_title)}"[:128]
+    project = session_manager.project_title(user_id, parent_thread, repo_name)
+    topic_name = topic_titles.worktree(
+        project, task_title, wtc.agent_name(repo_name, task_title)
+    )
     try:
         ft = await bot.create_forum_topic(chat_id=chat_id, name=topic_name)
     except Exception as e:  # noqa: BLE001
         return False, tr("wt.err_topic_not_created", error=e)
     new_thread = ft.message_thread_id
+    session_manager.set_topic_title(user_id, new_thread, topic_name)
 
     with claim_topic(user_id, new_thread):
         ok, msg = await wtc.add_worktree(base_repo, wt_path, branch, base)
@@ -371,7 +377,13 @@ async def consume_worktree_name(
         context.bot, chat_id, tr("wt.creating"), message_thread_id=thread_id
     )
     ok, info = await provision_worktree_agent(
-        context.bot, user.id, chat_id, base_repo, base_repo.name, task_title
+        context.bot,
+        user.id,
+        chat_id,
+        base_repo,
+        base_repo.name,
+        task_title,
+        parent_thread=thread_id,
     )
     await safe_send(
         context.bot,

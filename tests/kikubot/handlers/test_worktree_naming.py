@@ -93,6 +93,8 @@ class TestNoRuntimeStep:
         # (bot, user_id, chat_id, base_repo, repo_name, task_title)
         assert prov.await_args.args[-1] == "new feature"
         assert len(prov.await_args.args) == 6
+        # The topic 🌳 was tapped in: its title starts the new one's.
+        assert prov.await_args.kwargs == {"parent_thread": 42}
 
 
 class TestNamingCancel:

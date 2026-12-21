@@ -93,6 +93,15 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Changed
 
+- **Topic titles of extra agents can lead with their project.** A ➕ or 🌳
+  topic is titled «Project ✚ name» or «Project 🌳 task» once
+  `topic_titles.INLINE` is on. The left part is the project topic's own
+  title, so a client app can group topics by it; «➕ my-app-2-notes» couldn't
+  be split. Both shapes are read, and renaming a topic of either shape names
+  its agent as before. `kikubot retitle-topics` lists the old titles it
+  would rename; `--apply` renames them. It leaves any title the owner gave
+  by hand. The bot now records each topic's title as it sees it.
+
 - A voice call's relay spends about a third less of the ChatGPT plan per
   request: its thread gets a short prompt of its own instead of Codex's
   coding prompt, and no permission, environment or apps blocks (measured on

@@ -22,6 +22,9 @@ Usage:
                             to Claude Code's settings.json)
   kikubot statusline DIR SESSION
                               status-line tap (set up by kikubot itself)
+  kikubot retitle-topics [--apply]
+                              rename ➕/🌳 topics to «Project ✚ name»
+                            (lists them; --apply renames)
   kikubot --help              show this message
   kikubot --version           show version
 
@@ -47,6 +50,10 @@ def main() -> None:
             from .statusline import statusline_main
 
             sys.exit(statusline_main(sys.argv[2:]))
+        if arg == "retitle-topics":
+            from .topic_titles import retitle_main
+
+            sys.exit(retitle_main(sys.argv[2:]))
         if arg in ("-h", "--help"):
             print(_USAGE)
             return

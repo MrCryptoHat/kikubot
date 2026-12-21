@@ -35,7 +35,7 @@ from telegram import (
 )
 from telegram.ext import ContextTypes
 
-from .. import plugins
+from .. import plugins, topic_titles
 from ..i18n import tr
 from ..session import session_manager
 from ..worktrees import dedup_slug, slugify
@@ -45,10 +45,6 @@ from .message_sender import safe_send
 from .provisioning import claim_topic
 
 logger = logging.getLogger(__name__)
-
-# Topic-name marker, so a fleet of siblings is findable in the topic list at a
-# glance (🌳 does the same for worktree agents).
-SIBLING_TOPIC_MARK = "➕"
 
 # The "name your agent" step is stored PER TOPIC (``user_data["_sib_pending"]``
 # = {thread_id: (parent_binding, chat_id, deadline)}), not in the single
@@ -181,6 +177,7 @@ async def _provision_docker_sibling(
     chat_id: int,
     parent_wid: str,
     title: str,
+    parent_thread: int | None = None,
 ) -> tuple[bool, str]:
     """Start a second Claude Code inside the parent's container."""
     target = session_manager.resolve_docker_target(parent_wid)
@@ -191,13 +188,15 @@ async def _provision_docker_sibling(
     slug = dedup_slug(slugify(title)[: _max_slug_len(agent_name)].strip("-"), taken)
     binding = f"docker:{agent_name}/{slug}"
     display = f"{agent_name}-{slug}"
-    topic_name = f"{SIBLING_TOPIC_MARK} {display}"
+    project = session_manager.project_title(user_id, parent_thread, agent_name)
+    topic_name = topic_titles.sibling(project, slug, display)
 
     try:
-        ft = await bot.create_forum_topic(chat_id=chat_id, name=topic_name[:128])
+        ft = await bot.create_forum_topic(chat_id=chat_id, name=topic_name)
     except Exception as e:  # noqa: BLE001
         return False, tr("wt.err_topic_not_created", error=e)
     new_thread = ft.message_thread_id
+    session_manager.set_topic_title(user_id, new_thread, topic_name)
 
     with claim_topic(user_id, new_thread):
         # The parent's cwd is the container path Claude reported (/workspace);
@@ -259,6 +258,7 @@ async def _provision_tmux_sibling(
     chat_id: int,
     parent_wid: str,
     title: str,
+    parent_thread: int | None = None,
 ) -> tuple[bool, str]:
     """Open a topic for a second agent on the parent's directory.
 
@@ -273,14 +273,17 @@ async def _provision_tmux_sibling(
     if not cwd or not Path(cwd).is_dir():
         return False, tr("sib.no_parent")
     parent_display = session_manager.get_display_name(parent_wid)
-    display = f"{parent_display}-{slugify(title)}"
-    topic_name = f"{SIBLING_TOPIC_MARK} {display}"
+    part = slugify(title)
+    display = f"{parent_display}-{part}"
+    project = session_manager.project_title(user_id, parent_thread, parent_display)
+    topic_name = topic_titles.sibling(project, part, display)
 
     try:
-        ft = await bot.create_forum_topic(chat_id=chat_id, name=topic_name[:128])
+        ft = await bot.create_forum_topic(chat_id=chat_id, name=topic_name)
     except Exception as e:  # noqa: BLE001
         return False, tr("wt.err_topic_not_created", error=e)
     new_thread = ft.message_thread_id
+    session_manager.set_topic_title(user_id, new_thread, topic_name)
 
     with claim_topic(user_id, new_thread):
         session_manager.set_group_chat_id(user_id, new_thread, chat_id)
@@ -310,6 +313,7 @@ async def provision_sibling_agent(
     chat_id: int,
     parent_wid: str,
     title: str,
+    parent_thread: int | None = None,
 ) -> tuple[bool, str]:
     """Create an agent beside ``parent_wid``. Returns (ok, user-facing message).
 
@@ -318,8 +322,12 @@ async def provision_sibling_agent(
     leaves an orphan topic behind.
     """
     if session_manager._is_docker_binding(parent_wid):
-        return await _provision_docker_sibling(bot, user_id, chat_id, parent_wid, title)
-    return await _provision_tmux_sibling(bot, user_id, chat_id, parent_wid, title)
+        return await _provision_docker_sibling(
+            bot, user_id, chat_id, parent_wid, title, parent_thread
+        )
+    return await _provision_tmux_sibling(
+        bot, user_id, chat_id, parent_wid, title, parent_thread
+    )
 
 
 # --- create flow (➕ button → name capture) ---------------------------------
@@ -425,7 +433,7 @@ async def consume_sibling_name(
         context.bot, chat_id, tr("wt.creating"), message_thread_id=thread_id
     )
     ok, info = await provision_sibling_agent(
-        context.bot, user.id, chat_id, parent_wid, title
+        context.bot, user.id, chat_id, parent_wid, title, parent_thread=thread_id
     )
     await safe_send(
         context.bot,

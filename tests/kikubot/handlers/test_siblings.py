@@ -84,6 +84,9 @@ class TestProvisionDockerSibling:
             bot.create_forum_topic.await_args.kwargs["name"]
             == "➕ assistant-fitnes-prilozhenie"
         )
+        sm.set_topic_title.assert_called_once_with(
+            100, 777, "➕ assistant-fitnes-prilozhenie"
+        )
         binding = sm.bind_thread.call_args.args[2]
         assert binding == "docker:assistant/fitnes-prilozhenie"
         # Started in the parent's cwd, with its own pinned session id.
@@ -208,6 +211,32 @@ class TestProvisionTmuxSibling:
         bot.create_forum_topic.assert_awaited_once()
         assert bot.create_forum_topic.await_args.kwargs["name"] == "➕ proj-notes"
         assert sm.set_topic_agent_name.call_args.args[2] == "proj-notes"
+
+    @pytest.mark.asyncio
+    async def test_a_new_title_starts_with_the_parent_topics(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # «My App-2 ✚ notes» would leave the client to guess the project.
+        monkeypatch.setattr("kikubot.topic_titles.INLINE", True)
+        sm = MagicMock()
+        sm._is_docker_binding.return_value = False
+        sm.get_window_state.return_value = MagicMock(cwd=str(tmp_path))
+        sm.get_display_name.return_value = "my-app-2"
+        sm.project_title.return_value = "My App"
+        bot = _bot()
+        with (
+            patch("kikubot.handlers.siblings.session_manager", sm),
+            patch("kikubot.handlers.siblings.safe_send", AsyncMock()),
+        ):
+            ok, _ = await provision_sibling_agent(
+                bot, 100, -100123, "@1", "notes", parent_thread=42
+            )
+        assert ok is True
+        sm.project_title.assert_called_once_with(100, 42, "my-app-2")
+        assert bot.create_forum_topic.await_args.kwargs["name"] == "My App ✚ notes"
+        # The agent keeps its old-shape name; the bot records the title.
+        assert sm.set_topic_agent_name.call_args.args[2] == "my-app-2-notes"
+        sm.set_topic_title.assert_called_once_with(100, 777, "My App ✚ notes")
 
     @pytest.mark.asyncio
     async def test_missing_cwd_is_refused(self) -> None:

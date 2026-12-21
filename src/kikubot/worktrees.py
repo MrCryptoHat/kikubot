@@ -65,7 +65,6 @@ _RU_LATIN = {
 
 SLUG_MAX = 30
 BRANCH_PREFIX = "wt/"
-TOPIC_MARK = "🌳"
 _SLUG_FALLBACK = "task"
 
 
@@ -158,7 +157,7 @@ def is_git_repo(path: Path | None) -> bool:
 
 
 def agent_name(repo_name: str, task_title: str) -> str:
-    """A worktree agent's name: its topic's title without the 🌳 mark."""
+    """A worktree agent's name: «repo · task» (its topic title: topic_titles)."""
     return f"{repo_name} · {task_title}"
 
 

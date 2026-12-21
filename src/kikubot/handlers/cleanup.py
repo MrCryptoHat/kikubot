@@ -98,6 +98,7 @@ async def purge_deleted_topic(bot: Bot, user_id: int, thread_id: int, wid: str) 
     # leaves the topic, and its revived agent must come back under its name —
     # and the old menu keyboard in it must still be removed.
     session_manager.topic_agent_names.pop(f"{user_id}:{thread_id}", None)
+    session_manager.topic_titles.pop(f"{user_id}:{thread_id}", None)
     session_manager.menu_clear_topics.discard(f"{user_id}:{thread_id}")
     session_manager.forget_topic_memory(user_id, thread_id)
     logger.info(

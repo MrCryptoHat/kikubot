@@ -70,7 +70,7 @@ Interactive-UI detection, dead-window cleanup (30 s grace; liveness = the pane's
 ## State files
 
 - `~/.kikubot/asks/<session_id>.json` — the pending AskUserQuestion of a host session (hook-written, pruned after 7 days); a container's sit in `asks/` beside its session map.
-- `~/.kikubot/state.json` — thread bindings, window states, display names, read offsets, `voice_mode_topics`, `diff_mode_topics`, `live_dashboard_message_ids`, `topic_sessions`, `topic_roles`. The SessionStart hook reads it too (`hook._topic_role`), so a rename there is a hook change.
+- `~/.kikubot/state.json` — thread bindings, window states, display names, read offsets, `voice_mode_topics`, `diff_mode_topics`, `live_dashboard_message_ids`, `topic_sessions`, `topic_roles`, `topic_titles` (a topic's title as last seen: the Bot API can't read one back). The SessionStart hook reads it too (`hook._topic_role`), so a rename there is a hook change.
 - `~/.kikubot/session_map.json` — host-side hook output, keyed `<tmux_session>:<window_id>`.
 - `~/.kikubot/monitor_state.json` — poll byte offset per JSONL file.
 - Per docker agent (paths from `DOCKER_AGENT_<NAME>_*`): `workspace_host_path` (= `/workspace` in-container), `claude_home/projects` (extra JSONL root the monitor scans), `ipc_dir/{browser-live.json,current.png}` (daemon-owned), `session_map_path` (per-agent hook output keyed `docker:<agent>`, merged with the host map on read).
