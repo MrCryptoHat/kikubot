@@ -63,6 +63,33 @@ class TestWaitPaneReady:
         # Bounded: stopped at the deadline rather than spinning.
         assert sm.capture_pane.await_count <= 4
 
+    @pytest.mark.asyncio
+    async def test_gives_up_early_when_the_cli_fell_back_to_the_shell(
+        self, monkeypatch
+    ):
+        clock = {"t": 0.0}
+        monkeypatch.setattr(
+            "kikubot.handlers.callbacks.time.monotonic", lambda: clock["t"]
+        )
+
+        async def _tick(sec):
+            clock["t"] += sec
+
+        with (
+            patch("kikubot.handlers.callbacks.session_manager") as sm,
+            patch("kikubot.handlers.callbacks.tmux_manager") as tm,
+            patch("kikubot.handlers.callbacks.asyncio.sleep", new=_tick),
+        ):
+            sm._is_docker_binding.return_value = False
+            sm.capture_pane = AsyncMock(return_value="Can't read the directory\n$ ")
+            tm.find_window_by_id = AsyncMock(return_value=MagicMock())
+            # The shell for a second, the CLI starting, then the shell again.
+            tm.is_agent_running = AsyncMock(
+                side_effect=[False, False, True, True] + [False] * 40
+            )
+            await _wait_pane_ready("@5", timeout=20.0)
+        assert clock["t"] == 6.0
+
 
 class TestRestartBusyGuard:
     @pytest.mark.asyncio
@@ -137,6 +164,7 @@ class TestRestartBusyGuard:
             assert sent == [
                 "/exit",
                 "C-u",
+                'cd "$PWD"; '
                 "claude --name proj --resume 11111111-2222-3333-4444-555555555555",
             ]
 
@@ -182,7 +210,7 @@ class TestRestartBusyGuard:
             sent = [c.args[1] for c in tm.send_keys.await_args_list]
             # launch_command validates the id (is_valid_session_id) — no --resume
             # appended, so the payload never reaches the shell line.
-            assert sent == ["/exit", "C-u", "claude --name proj"]
+            assert sent == ["/exit", "C-u", 'cd "$PWD"; claude --name proj']
             assert all("curl evil" not in s for s in sent)
 
     @pytest.mark.asyncio
@@ -227,7 +255,7 @@ class TestRestartBusyGuard:
             assert sent == [
                 "/quit",
                 "C-u",
-                "codex resume 019f0000-0000-7000-8000-000000000000",
+                'cd "$PWD"; codex resume 019f0000-0000-7000-8000-000000000000',
             ]
 
 

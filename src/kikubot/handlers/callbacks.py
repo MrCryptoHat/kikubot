@@ -1499,6 +1499,9 @@ async def _handle_cmd_refresh(
     )
 
 
+LAUNCH_FAILED_SEC = 4.0
+
+
 async def _wait_pane_ready(window_id: str, *, timeout: float = 20.0) -> None:
     """Poll until Claude Code's TUI has rendered, bounded by ``timeout``.
 
@@ -1507,14 +1510,37 @@ async def _wait_pane_ready(window_id: str, *, timeout: float = 20.0) -> None:
     cover. Screenshotting then catches that black frame (the panel looks
     dead). Instead we wait for the input box to appear so the post-restart
     photo shows the live prompt. On timeout we fall through and screenshot
-    whatever's there (e.g. a crashed launch) — fail-visible, never hangs.
+    whatever's there (e.g. a crashed launch) — fail-visible, never hangs. A
+    tmux window back at its shell for ``LAUNCH_FAILED_SEC`` ends the wait: the
+    CLI refused to start, and no input box is coming.
     """
     deadline = time.monotonic() + timeout
+    shell_since: float | None = None
     while time.monotonic() < deadline:
         pane = await session_manager.capture_pane(window_id)
         if pane and is_tui_ready(pane):
             return
+        if await _back_at_shell(window_id):
+            now = time.monotonic()
+            shell_since = now if shell_since is None else shell_since
+            if now - shell_since >= LAUNCH_FAILED_SEC:
+                return
+        else:
+            shell_since = None
         await asyncio.sleep(0.5)
+
+
+async def _back_at_shell(window_id: str) -> bool:
+    """Whether a tmux window holds no agent; False when that can't be told."""
+    from ..tmux_manager import TmuxReadError
+
+    if session_manager._is_docker_binding(window_id):
+        return False
+    try:
+        w = await tmux_manager.find_window_by_id(window_id)
+        return w is not None and not await tmux_manager.is_agent_running(w)
+    except TmuxReadError:
+        return False
 
 
 async def _revive_from_panel(
@@ -1800,7 +1826,7 @@ async def _relaunch_tmux_agent(
     ``agent_restart.relaunch_tmux_agent``.
     """
     from ..runtimes import get_runtime
-    from .agent_restart import relaunch_tmux_agent, resumable
+    from .agent_restart import REENTER_FOLDER, relaunch_tmux_agent, resumable
 
     ws = session_manager.get_window_state(window_id)
     runtime = get_runtime(ws.runtime if ws else None)
@@ -1808,7 +1834,7 @@ async def _relaunch_tmux_agent(
     async def launch() -> str:
         name = await _adopt_topic_name(window_id, window_name)
         resume = await resumable(runtime, resume_id or "")
-        return runtime.launch_command(name, resume or None)
+        return REENTER_FOLDER + runtime.launch_command(name, resume or None)
 
     return await relaunch_tmux_agent(
         window_id,

@@ -65,6 +65,12 @@ class ReviveError(Exception):
         self.fmt = fmt
 
 
+# Typed before a relaunch in the same pane. A remounted disk (rclone, a network
+# share) leaves the window's shell in the old, disconnected mount, and a CLI
+# started there fails («Can't read the current directory (ENOTCONN)») until the
+# shell enters its path again. The shell's own $PWD, not WindowState.cwd: that
+# one follows the agent into subfolders, where --resume finds no session.
+REENTER_FOLDER = 'cd "$PWD"; '
 EXIT_WAIT_SEC = 10.0
 EXIT_FLUSH_WAIT_SEC = 5.0
 _POLL_SEC = 0.3
