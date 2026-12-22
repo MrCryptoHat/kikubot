@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -207,6 +208,9 @@ class AgentStatus:
     agents: list[tuple[str, str]] = field(default_factory=list)  # (key, description)
     # alias → readable name with version, from models seen on this machine
     alias_names: dict[str, str] = field(default_factory=dict)
+    # A newer version of the selected model's family was seen: the alias means
+    # that one, and the selected model is an option of its own.
+    model_outdated: bool = False
     items: list[Item] = field(default_factory=list)
     # Session actions (session_actions): dicts with id, label, cmd, group and
     # the optional confirm / terminal / icon.
@@ -509,17 +513,20 @@ def _model_section(st: AgentStatus, aliases: tuple[tuple[str, str], ...]) -> dic
             options=[{"id": "current", "label": st.model}],
         )
         return sec
+    options: list[dict] = []
+    pinned = st.model_id if st.model_outdated else None
+    for a, label in aliases:
+        own = a == selected and not pinned
+        options.append(
+            {"id": a, "label": st.model if own else st.alias_names.get(a, label)}
+        )
+        if a == selected and pinned:
+            options.append({"id": pinned, "label": st.model or pinned})
     sec.update(
         subtitle=tr("astatus.model_scope"),
-        selected=selected,
+        selected=pinned or selected,
         command="/model {id}",
-        options=[
-            {
-                "id": a,
-                "label": st.model if a == selected else st.alias_names.get(a, label),
-            }
-            for a, label in aliases
-        ],
+        options=options,
     )
     return sec
 
@@ -669,18 +676,23 @@ def observed_models() -> dict[str, tuple[str, int | None]]:
     return seen
 
 
-def _alias_names(
-    aliases: tuple[tuple[str, str], ...],
-    ids: Iterable[str],
-    pretty: Callable[[str], str],
+def _model_version(mid: str) -> tuple[int, ...]:
+    """«claude-opus-5-5[1m]» → (5, 5); a release date is not a version part."""
+    return tuple(int(n) for n in re.findall(r"-(\d{1,2})(?=-|$)", _base_model(mid)))
+
+
+def _newest_by_alias(
+    aliases: tuple[tuple[str, str], ...], ids: Iterable[str]
 ) -> dict[str, str]:
-    """alias → the newest version of it among ``ids``, readably named."""
-    out: dict[str, tuple[str, str]] = {}
-    for mid in ids:
+    """alias → the id of its newest version among ``ids``."""
+    out: dict[str, str] = {}
+    for mid in sorted(ids):
         for alias, _ in aliases:
-            if alias in mid and (alias not in out or mid > out[alias][0]):
-                out[alias] = (mid, pretty(mid))
-    return {a: name for a, (_, name) in out.items()}
+            if alias in mid and (
+                alias not in out or _model_version(mid) >= _model_version(out[alias])
+            ):
+                out[alias] = mid
+    return out
 
 
 def _snapshot_limits(snap: dict | None, now: float) -> list[UsageLimit]:
@@ -1234,8 +1246,14 @@ def build_status(
     if rt.model_aliases:
         ids = set(observed) | {u.model for u in _usage.values() if u.model}
         names = {mid: name for mid, (name, _) in observed.items()}
-        st.alias_names = _alias_names(
-            rt.model_aliases, ids, lambda m: names.get(m) or rt.pretty_model(m)
+        newest = _newest_by_alias(rt.model_aliases, ids)
+        st.alias_names = {
+            a: names.get(m) or rt.pretty_model(m) for a, m in newest.items()
+        }
+        mine = st.model_id or ""
+        st.model_outdated = any(
+            a in mine and _model_version(mine) < _model_version(m)
+            for a, m in newest.items()
         )
 
     ctx = (snap or {}).get("context_window") or {}

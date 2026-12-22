@@ -594,6 +594,33 @@ def test_every_alias_named_with_its_version(env):
     assert labels["haiku"] == "Haiku"  # never seen here: no version to claim
 
 
+def test_a_newer_version_of_the_selected_model_is_offered(env):
+    # The window stayed on 5.5; another one already runs 5.6.
+    _write(env.dir, "@5", _SNAP)
+    _write(
+        env.dir,
+        "@7",
+        {
+            **_SNAP,
+            "session_id": "s-7",
+            "model": {"id": "claude-opus-5-6[1m]", "display_name": "Opus 5.6"},
+        },
+    )
+    data = json.loads(agent_status.build_status("@5", now=NOW).to_json())
+    model = next(s for s in data["sections"] if s["id"] == "model")
+    assert model["selected"] == "claude-opus-5-5"
+    assert model["options"][:2] == [
+        {"id": "opus", "label": "Opus 5.6"},
+        {"id": "claude-opus-5-5", "label": "Opus 5.5"},
+    ]
+
+
+def test_newest_version_is_compared_by_number():
+    ids = ["claude-opus-5-9", "claude-opus-5-10[1m]", "claude-opus-5-20270101"]
+    newest = agent_status._newest_by_alias((("opus", "Opus"),), ids)
+    assert newest == {"opus": "claude-opus-5-10[1m]"}
+
+
 def test_branch_at_top_level(env, tmp_path):
     repo = tmp_path / "r"
     (repo / ".git").mkdir(parents=True)
