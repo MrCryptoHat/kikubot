@@ -529,3 +529,27 @@ async def test_the_time_cap_says_goodbye_too(
     assert methods.index("thread/realtime/appendText") < methods.index(
         "thread/realtime/stop"
     )
+
+
+async def test_no_daemon_behind_the_proxy_is_no_codex(tmp_path) -> None:
+    # A real process, as `codex app-server proxy` acts without a daemon: it
+    # says so on stderr and quits before any handshake reply.
+    proxy = tmp_path / "codex"
+    proxy.write_text("#!/bin/sh\necho 'Error: failed to connect' >&2\nexit 1\n")
+    proxy.chmod(0o755)
+    with pytest.raises(VoiceError) as e:
+        await start_call(str(proxy), "/w/a", OFFER)
+    assert e.value.code == "no_codex"
+
+
+async def test_a_daemon_that_refuses_the_handshake_is_failed(tmp_path) -> None:
+    proxy = tmp_path / "codex"
+    proxy.write_text(
+        "#!/bin/sh\nread line\n"
+        "printf 'HTTP/1.1 403 Forbidden\\r\\nContent-Length: 0\\r\\n\\r\\n'\n"
+        "sleep 0.2\n"
+    )
+    proxy.chmod(0o755)
+    with pytest.raises(VoiceError) as e:
+        await start_call(str(proxy), "/w/a", OFFER)
+    assert e.value.code == "failed"

@@ -225,12 +225,22 @@ class _AppServer:
         self._theirs.close()
         if self._proc.stderr is not None:
             self._drain = asyncio.create_task(self._drain_stderr(self._proc.stderr))
-        self._ws = await websockets.connect(
-            "ws://localhost/",
-            sock=self._ours,
-            max_size=8 * 1024 * 1024,
-            close_timeout=1,
-        )
+        try:
+            self._ws = await websockets.connect(
+                "ws://localhost/",
+                sock=self._ours,
+                max_size=8 * 1024 * 1024,
+                close_timeout=1,
+            )
+        except (
+            OSError,
+            EOFError,
+            websockets.InvalidMessage,
+            websockets.ConnectionClosed,
+        ) as e:
+            # The proxy quit before any HTTP reply: no daemon behind it. A
+            # daemon that answers and refuses raises other errors (`failed`).
+            raise VoiceError("no_codex", f"no Codex daemon: {e}") from None
         self._reader = asyncio.create_task(self._read())
         init = await self.call(
             "initialize",
@@ -364,8 +374,8 @@ async def start_call(
     loaded. ``note`` opens the voice model's own history as a developer
     message: Codex gives it the thread's recent turns, not whose voice it is.
     ``start_instructions`` go to the thread's own Codex model as the call
-    starts (``realtimeStartInstructions``). Raises ``VoiceError`` with ``busy``, ``no_agent``, ``timeout`` or
-    ``failed``.
+    starts (``realtimeStartInstructions``). Raises ``VoiceError`` with ``busy``,
+    ``no_agent``, ``no_codex``, ``timeout`` or ``failed``.
     """
     return await _locked(
         lambda: _direct(codex_bin, cwd, offer_sdp, thread_id, note, start_instructions)
@@ -401,7 +411,7 @@ async def start_relay_call(
     past ``MAX_RELAY_CALLS`` at once, a start is ``busy``. The connection
     stays open in the background until the call closes. ``cwd`` is the
     relay's own (empty) folder, ``instructions`` its developer instructions.
-    Raises ``VoiceError`` with ``busy``, ``timeout`` or ``failed``.
+    Raises ``VoiceError`` with ``busy``, ``no_codex``, ``timeout`` or ``failed``.
     """
     old = _relay_by_key.get(key) if key else None
     if old is not None and not old.done():

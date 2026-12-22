@@ -135,6 +135,7 @@ about 1.5 KB and fit one message.
 | `bad_offer` | a malformed piece, pieces that disagree, or a payload that isn't an SDP offer (or the JSON with one and a style of at most 2,000 characters) of at most 64 KB once unpacked |
 | `busy` | another call is starting; the bot starts one at a time |
 | `timeout` | no answer from Codex within 30 s |
+| `no_codex` | Codex is installed but its background service isn't running on that machine (`codex app-server daemon start` starts it). `voice: true` in the status doesn't check for this |
 | `failed` | Codex refused or its protocol changed (the bot's log says which) |
 
 ## 3. The call

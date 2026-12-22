@@ -143,6 +143,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **A voice call says when Codex isn't running.** With no Codex daemon on the
+  machine the phone got `failed` («Codex refused»); it now gets `no_codex` —
+  [docs/voice-format.md](docs/voice-format.md).
 - The model picker offers a newer version of the model an agent runs: a
   session on Opus 5.5 lists Opus 5.6 too, once any agent here has run it.
 - Restarting an agent whose folder is on a remounted disk works at once: its
