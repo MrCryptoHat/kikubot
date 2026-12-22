@@ -143,6 +143,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **macOS: agents no longer run at a lowered CPU priority.** The launchd plist
+  had no `ProcessType`, so the tmux server and everything under it, builds
+  included, ran several times slower. An installed copy needs replacing, and
+  the tmux server starting anew: SETUP.md, step 8.
 - **A voice call says when Codex isn't running.** With no Codex daemon on the
   machine the phone got `failed` («Codex refused»); it now gets `no_codex` —
   [docs/voice-format.md](docs/voice-format.md).

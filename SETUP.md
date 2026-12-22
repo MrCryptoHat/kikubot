@@ -149,6 +149,13 @@ with your keychain — which is what the agents in the panes need. It also sets
 `PATH` explicitly: launchd does not read your shell profile, so without that
 the bot starts but can't find `uv`, `tmux` or `claude`.
 
+Installed the plist before it had `ProcessType`? Everything under tmux runs at
+a lowered CPU priority, builds several times slower. Install the current one;
+it takes effect once the tmux server itself is started anew by it (the next
+login does that), not on `restart.sh`. That closes every agent window: set
+`KIKUBOT_AUTO_RESUME_AGENTS=true` first and each topic comes back on its own
+session.
+
 ### macOS notes
 
 - **A laptop that sleeps is a bot that stops.** Closing the lid suspends the
