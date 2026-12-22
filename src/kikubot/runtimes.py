@@ -390,6 +390,7 @@ _CLAUDE_MODES = {
 _CLAUDE_SHELLS_RE = re.compile(r"(\d+) shells?\b")
 
 
+_DIALOG_RULE_RE = re.compile(r"^▔{20,}$")
 _EXIT_OPTION_RE = re.compile(r"^(❯\s*)?\d+\.\s")
 
 
@@ -397,18 +398,23 @@ def _claude_exit_prompt(pane_text: str) -> ExitPrompt | None:
     """What Claude Code (2.1.31x+) drew on /exit instead of quitting.
 
     Matched only as the block that owns the bottom of the pane, below the
-    last chrome rule and ending in its key hint: the same words turn up
-    quoted in transcripts, and a match there would stall every restart.
+    last rule and ending in its key hint: the same words turn up quoted in
+    transcripts, and a match there would stall every restart. 2.1.354 draws
+    the rule as ``▔`` (``─`` before) and the hint in lower case.
     """
     lines = [ln.strip() for ln in pane_text.split("\n")]
-    seps = [i for i, ln in enumerate(lines) if _is_chrome_separator(ln)]
+    seps = [
+        i
+        for i, ln in enumerate(lines)
+        if _is_chrome_separator(ln) or _DIALOG_RULE_RE.match(ln)
+    ]
     if not seps:
         return None
     block = [ln for ln in lines[seps[-1] + 1 :] if ln]
     if len(block) < 2:
         return None
-    head, footer = block[0], block[-1]
-    if head == "Background work is running" and "Esc to cancel" in footer:
+    head, footer = block[0], block[-1].lower()
+    if head == "Background work is running" and "esc to cancel" in footer:
         items: list[str] = []
         listing = stop = False
         for ln in block[1:-1]:
@@ -421,7 +427,7 @@ def _claude_exit_prompt(pane_text: str) -> ExitPrompt | None:
             elif ln.endswith("will stop when you exit:"):
                 listing = True
         return ExitPrompt("background", tuple(items), stop)
-    if head == "Feedback drafts" and "Esc to close" in footer:
+    if head == "Feedback drafts" and "esc to close" in footer:
         return ExitPrompt("notice")
     return None
 

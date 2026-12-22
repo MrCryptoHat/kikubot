@@ -178,6 +178,44 @@ async def test_background_work_cancels_the_exit(clock):
     assert keys == ["/exit", "Escape"]  # never the preselected Enter
 
 
+# Claude Code 2.1.354 (from a live capture): a ▔ rule, the hint in lower case.
+BACKGROUND_354 = "\n".join(
+    [
+        "✻ Baked for 1s · done 1:15 PM · 1 shell still running",
+        "",
+        "❯ /exit",
+        "▔" * 100,
+        "  Background work is running",
+        "  The following will stop when you exit:",
+        "",
+        "  shell · npm run dev",
+        "",
+        "  ❯ 1. Exit and stop tasks",
+        "    2. Move to background and exit",
+        "    3. Stay",
+        "",
+        "  enter to confirm · esc to cancel",
+        "",
+    ]
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_background_work_as_2_1_354_draws_it(clock, stop):
+    def react(keys):
+        if "Enter" in keys:
+            return False, ""
+        return (True, IDLE) if "Escape" in keys else (True, BACKGROUND_354)
+
+    result, keys = await _run(react, stop_background=stop)
+    if stop:
+        assert result.exited and keys == ["/exit", "Enter"]
+    else:
+        assert result.background == ("shell · npm run dev",)
+        assert keys == ["/exit", "Escape"]
+
+
 @pytest.mark.asyncio
 async def test_background_work_stopped_when_the_user_chose_it(clock):
     def react(keys):

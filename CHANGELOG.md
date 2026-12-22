@@ -143,6 +143,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **Restart works again with background work running** on Claude Code 2.1.354:
+  its redrawn «Background work is running» screen wasn't recognized, so the
+  restart gave up instead of offering «stop and restart».
 - A busy agent no longer reads as idle (status, «typing…», the restart and
   /inject busy checks) while Claude Code retries the API («529 Overloaded ·
   retrying in 5s · attempt 5/10», «Waiting for API response · will retry
