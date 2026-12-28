@@ -72,6 +72,8 @@ from telegram._utils.types import JSONDict
 from telegram.error import RetryAfter
 from telegram.ext import AIORateLimiter
 
+from .thread_fallback import ThreadFallback
+
 logger = logging.getLogger(__name__)
 
 # True only within the per-topic message-queue worker. asyncio propagates
@@ -161,7 +163,8 @@ class KikubotRateLimiter(AIORateLimiter):
       overall buckets.
 
     ``args``/``kwargs`` are never mutated, so the real chat_id and thread_id
-    always reach the Telegram API.
+    always reach the Telegram API. One exception, by copy: a topic Telegram
+    refuses by its thread id is reached through ``ThreadFallback``.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -174,6 +177,7 @@ class KikubotRateLimiter(AIORateLimiter):
         # docstring): next allowed slot, and flood-ban cooldown expiry.
         self._bg_chat_next_slot: dict[Any, float] = {}
         self._bg_chat_banned_until: dict[Any, float] = {}
+        self._thread_fallback = ThreadFallback()
 
     async def _await_background_slot(self) -> None:
         """Block until this background call may go out (≥ _BG_MIN_INTERVAL since
@@ -269,6 +273,7 @@ class KikubotRateLimiter(AIORateLimiter):
             if _IS_STREAM.get()
             else "interactive"
         )
+        callback = self._thread_fallback.wrap(callback, endpoint, data)
         callback = self._watch_429(callback, endpoint, traffic, data)
 
         if _IS_BACKGROUND.get():

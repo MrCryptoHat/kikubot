@@ -143,6 +143,11 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **The bot answers in topics Telegram won't let it address.** In some new
+  topics every message of the bot failed with «Message thread not found», though
+  the topic was alive; it now writes there as a reply to the topic's first
+  message. Such a topic is no longer taken for a deleted one, which would have
+  ended its agent.
 - **macOS: agents no longer run at a lowered CPU priority.** The launchd plist
   had no `ProcessType`, so the tmux server and everything under it, builds
   included, ran several times slower. An installed copy needs replacing, and
