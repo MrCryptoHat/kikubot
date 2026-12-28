@@ -151,6 +151,26 @@ class TestIsClaudeWorking:
 # ── parse_status_line ────────────────────────────────────────────────────
 
 
+class TestRatingRow:
+    """Claude Code's rating row sits between the status line and the input
+    box (reported by the screen canary, 2026-12-24)."""
+
+    ROW = "  1: Bad    2: Fine   3: Good   0: Dismiss\n"
+    BOX = "─" * 60 + "\n❯ \n" + "─" * 60 + "\n  ⏵⏵ auto mode on\n"
+
+    @pytest.mark.parametrize("head", ["", "● How is Claude doing this session?\n"])
+    def test_a_working_agent_still_reads_busy(self, head: str):
+        pane = "✽ Julienning… (6s · ↓ 503 tokens)\n\n" + head + self.ROW + self.BOX
+        assert is_claude_working(pane)
+
+    def test_a_finished_turn_still_reads_finished(self):
+        pane = "✻ Sautéed for 32s · done 2:38 AM\n\n" + self.ROW + self.BOX
+        assert not is_claude_working(pane)
+        assert claude_turn_ended(pane)
+        note = "  ⎿  Interrupted · What should Claude do instead?\n"
+        assert claude_turn_ended(note + self.ROW + self.BOX)
+
+
 class TestParseStatusLine:
     @pytest.mark.parametrize(
         ("spinner", "rest", "expected"),

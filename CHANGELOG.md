@@ -143,6 +143,8 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- A working agent no longer reads as idle while Claude Code shows its «1: Bad
+  2: Fine 3: Good 0: Dismiss» rating row above the input box.
 - **The bot answers in topics Telegram won't let it address.** In some new
   topics every message of the bot failed with «Message thread not found», though
   the topic was alive; it now writes there as a reply to the topic's first

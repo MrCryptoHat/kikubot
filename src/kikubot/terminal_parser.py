@@ -1031,6 +1031,13 @@ def composer_holds_text(pane_text: str, sent: str) -> bool:
     return want[:_COMPOSER_PROBE_LEN] in flat or want[-_COMPOSER_PROBE_LEN:] in flat
 
 
+# Claude Code's rating row, drawn between the status line and the input box
+# while the agent works or after its turn; it takes no part in either.
+_SURVEY_ROW_RE = re.compile(
+    r"^\s*(?:1: Bad\s+2: Fine\s+3: Good\s+0: Dismiss|(?:●\s*)?How is Claude doing.*)\s*$"
+)
+
+
 def parse_status_line(pane_text: str) -> str | None:
     """Extract the Claude Code status line from terminal output.
 
@@ -1060,11 +1067,12 @@ def parse_status_line(pane_text: str) -> str | None:
     if chrome_idx is None:
         return None  # No chrome visible — can't determine status
 
-    # Scan up for the spinner, skipping blanks and ``⎿`` continuation lines
-    # (Tip / tool-result child lines) that sit between it and the border.
+    # Scan up for the spinner, skipping blanks, ``⎿`` continuation lines
+    # (Tip / tool-result child lines) and the rating row that sit between it
+    # and the border.
     for i in range(chrome_idx - 1, max(chrome_idx - 7, -1), -1):
         line = lines[i].strip()
-        if not line or line.startswith("⎿"):
+        if not line or line.startswith("⎿") or _SURVEY_ROW_RE.match(line):
             continue
         if line[0] in STATUS_SPINNERS and (line[0] != "*" or line[1:2] == " "):
             return line[1:].strip()
@@ -1187,7 +1195,9 @@ def _above_input_box(pane_text: str, rows: int = 6) -> list[str]:
     lines = pane_text.split("\n")
     for i in range(max(0, len(lines) - 12), len(lines)):
         if _is_chrome_separator(lines[i].strip()):
-            return [ln for ln in lines[:i] if ln.strip()][-rows:]
+            return [
+                ln for ln in lines[:i] if ln.strip() and not _SURVEY_ROW_RE.match(ln)
+            ][-rows:]
     return []
 
 
