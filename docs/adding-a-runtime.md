@@ -66,7 +66,7 @@ default.
 
 | Member | What it does |
 | --- | --- |
-| `is_working(pane)` | "A turn is running" — gates every don't-barge decision (restart guard, task pin, reactions, `/inject`). Find a stable anchor in the busy status line. |
+| `is_working(pane)` | "A turn is running" — gates every don't-barge decision (restart guard, reactions, `/inject`). Find a stable anchor in the busy status line. |
 | `has_queued_input(pane)` | The CLI's queued-input hint; drives the 👀 read-ack timing. |
 
 Interactive menus usually need **no work**: the generic `ChoiceMenu` pattern

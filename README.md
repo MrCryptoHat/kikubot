@@ -127,7 +127,7 @@ agent to **answer in voice**.
 
 ### Get real work products, rendered right
 Red/green **diff screenshots** of every edit (opt-in `/diff`), native Telegram
-tables, long code as files, auto-pinned task history — and the agent can send
+tables, long code as files — and the agent can send
 you **any file from the server** straight into the chat.
 
 </td>
@@ -136,7 +136,7 @@ you **any file from the server** straight into the chat.
 </table>
 
 <details>
-<summary><b>More screenshots</b> — plan approvals, options widget, Codex approvals, /context, tables, pinned tasks, file delivery</summary>
+<summary><b>More screenshots</b> — plan approvals, options widget, Codex approvals, /context, tables, file delivery</summary>
 <p align="center">
   <img src="docs/images/plan-approval.webp" width="24%" alt="Claude Code ExitPlanMode plan-approval screen surfaced in Telegram with arrow, Enter and Esc buttons.">
   <img src="docs/images/ask-question.webp" width="24%" alt="Claude Code AskUserQuestion options widget sent to Telegram as a screenshot, answered with arrow and Enter buttons.">
@@ -145,7 +145,6 @@ you **any file from the server** straight into the chat.
 </p>
 <p align="center">
   <img src="docs/images/table.webp" width="24%" alt="A compact table from an agent reply rendered natively in a Telegram chat.">
-  <img src="docs/images/pinned-tasks.webp" width="24%" alt="A Telegram topic's pinned-messages list acting as auto-pinned task history for an agent.">
   <img src="docs/images/file-delivery.webp" width="24%" alt="An AI agent sending a summary.md file from the server to Telegram as a document.">
 </p>
 </details>
@@ -240,7 +239,6 @@ capabilities as you set env vars. Nothing optional runs unless you turn it on.
 | Docker agents              | `DOCKER_AGENTS_ENABLED=true` + `DOCKER_AGENTS` ([docs](docs/docker-agents.md)) |
 | 👍-to-confirm reactions     | `REACTION_CONFIRM_ENABLED` (on by default)   |
 | 👀 read-ack reactions       | `KIKUBOT_REACTION_ACK` (on by default)         |
-| Task pinning               | `KIKUBOT_PIN_DEFAULT` (on by default)          |
 | Edit-diff screenshots      | `/diff` per topic                             |
 | Task-injection socket      | `KIKUBOT_INJECT_TOKEN`                          |
 

@@ -86,7 +86,6 @@ from .handlers.commands import (
     status_command,
     topic_closed_handler,
     topic_created_handler,
-    pin_command,
     topic_edited_handler,
     unsupported_content_handler,
     voice_command,
@@ -149,11 +148,6 @@ from . import codex_voice
 from .handlers import quiet_turn, voice_call, voice_relay
 from .handlers import link_markers, send_markers
 from .handlers.reaction_confirm import handle_message_reaction
-from .handlers.task_pin import (
-    pin_task_message,
-    pinned_service_message_handler,
-    should_pin_task,
-)
 from .handlers.response_builder import build_response_parts
 from .handlers.status_polling import status_poll_loop
 from .markdown_v2 import convert_markdown
@@ -463,7 +457,7 @@ async def _forward_text_to_agent(
         return
 
     # Earlier messages of this topic first (a voice note still transcribing):
-    # the pin and widget checks below must see the pane they left behind.
+    # the widget check below must see the pane they left behind.
     await inbound_order.wait_turn()
 
     # Bound topic — stale-check then forward. Branch by binding type:
@@ -529,12 +523,6 @@ async def _forward_text_to_agent(
     # types blind into a TUI.
     pane_text = await session_manager.capture_pane(wid)
 
-    # Task-pin (/pin): decide on the PRE-send pane — after the send the agent
-    # is working on this very message and the idle check would always fail.
-    pin_candidate = await should_pin_task(
-        user_id, thread_id, wid, text, pane_text=pane_text
-    )
-
     if pane_text and is_interactive_ui(pane_text):
         logger.info(
             "Detected pending interactive UI before sending text (user=%d, thread=%s)",
@@ -584,11 +572,6 @@ async def _forward_text_to_agent(
             context.bot, update.message, user_id, thread_id, wid, detail
         )
         return
-
-    if pin_candidate:
-        await pin_task_message(
-            context.bot, update.message.chat.id, update.message.message_id
-        )
 
     # Send typing indicator
     try:
@@ -1598,7 +1581,6 @@ def create_bot() -> Application:
     application.add_handler(CommandHandler("delete", delete_command))
     application.add_handler(CommandHandler("role", role_command))
     application.add_handler(CommandHandler("answer", answer_command))
-    application.add_handler(CommandHandler("pin", pin_command))
     application.add_handler(CommandHandler("mode", mode_command))
     application.add_handler(CommandHandler("bind", bind_command))
     plugins.register_handlers(application)
@@ -1623,14 +1605,6 @@ def create_bot() -> Application:
         MessageHandler(
             filters.StatusUpdate.FORUM_TOPIC_EDITED,
             topic_edited_handler,
-        )
-    )
-    # Clean up the «pinned a message» service line for the bot's own /pin
-    # task pins (a user's manual pins keep theirs).
-    application.add_handler(
-        MessageHandler(
-            filters.StatusUpdate.PINNED_MESSAGE,
-            pinned_service_message_handler,
         )
     )
     application.add_handler(MessageHandler(filters.COMMAND, forward_command_handler))

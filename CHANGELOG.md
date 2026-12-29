@@ -151,6 +151,12 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   `/server` (the summary, was `/status`) lead the command list. `/commands`,
   `/status` and `/menu` still work, unlisted.
 
+### Removed
+
+- **Task pinning.** The bot no longer pins big task messages. `/pin`,
+  `KIKUBOT_PIN_DEFAULT` and `KIKUBOT_PIN_MIN_CHARS` are gone, and the bot no
+  longer needs the *Pin messages* right. What is already pinned stays.
+
 ### Fixed
 
 - **A ➕ agent starts in the project's folder**, not in the subfolder its

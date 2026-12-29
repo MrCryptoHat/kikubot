@@ -48,7 +48,6 @@ from .interactive_ui import refresh_after_answer
 from .siblings import cancel_pending_naming
 from .message_sender import safe_reply, send_photo
 from .provisioning import wait_for_topic
-from .task_pin import pin_task_message, should_pin_task
 from ..config import config
 from ..i18n import tr
 from ..runtimes import get_runtime
@@ -582,14 +581,7 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await safe_reply(update.message, tr("media.transcribe_failed", err=e))
         return
 
-    # The pin decision reads the pane: let earlier messages land on it first.
-    await inbound_order.wait_turn()
     await update.message.chat.send_action(ChatAction.TYPING)
-
-    # Task-pin (/pin): decide on the PRE-send pane; the pin itself goes on
-    # the transcript reply below — a text line in the pinned list reads as
-    # a task, an audio bubble doesn't.
-    pin_candidate = await should_pin_task(user.id, thread_id, wid, text)
 
     # Same pre-send pipeline as typed text: a dictated answer to an open
     # AskUserQuestion must land in its text option, not in the option
@@ -606,14 +598,10 @@ async def voice_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
     if status in ("routed", "sent"):
         await poll_buttons.close(context.bot, user.id, thread_id)
-        transcript_msg = await safe_reply(update.message, f'🎤 "{text}"')
+        await safe_reply(update.message, f'🎤 "{text}"')
         if status == "routed":
             # Dictated into the agent's question: the photo must follow it.
             await refresh_after_answer(context.bot, user.id, wid, thread_id)
-        if status == "sent" and pin_candidate:
-            await pin_task_message(
-                context.bot, transcript_msg.chat_id, transcript_msg.message_id
-            )
         return
     if status == "held":
         # What was heard, and — once — why it waits.

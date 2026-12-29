@@ -626,25 +626,6 @@ class Config:
             os.getenv("KIKUBOT_REACTION_ACK", "true").lower() != "false"
         )
 
-        # Task-pin mode: auto-pin a user message that reads as a NEW TASK —
-        # at least pin_tasks_min_chars characters AND sent to an idle agent
-        # (a short "yes, do it" or a mid-turn follow-up never pins). ON by
-        # default in every topic; /pin toggles it per topic. The threshold is
-        # the only other knob; the idle check is hard-wired because without
-        # it every long clarification mid-conversation would pin too.
-        self.pin_tasks_default: bool = (
-            os.getenv("KIKUBOT_PIN_DEFAULT", "true").lower() != "false"
-        )
-        try:
-            self.pin_tasks_min_chars: int = int(
-                os.getenv("KIKUBOT_PIN_MIN_CHARS", "150")
-            )
-        except ValueError as e:
-            raise ValueError(
-                f"KIKUBOT_PIN_MIN_CHARS must be an integer "
-                f"(got {os.getenv('KIKUBOT_PIN_MIN_CHARS')!r})"
-            ) from e
-
         # --- Server-layout knobs (portability) -------------------------------
         # These default to this server's layout but every one is overridable
         # so the bot runs unchanged on a plain host.

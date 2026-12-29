@@ -822,7 +822,7 @@ class AgentRuntime(abc.ABC):
         """True iff the pane shows a turn actively running (interruptible).
 
         Gates every "don't barge the agent" decision (restart guard, /inject
-        busy-gate, task-pin idle check, reaction-confirm). Default is Claude
+        busy-gate, reaction-confirm). Default is Claude
         Code's status-line detection; a runtime with different TUI chrome
         (Codex) overrides. Behind the runtime, NOT an ``if codex:`` at each call
         site — call sites go through ``session_manager.is_agent_working``.

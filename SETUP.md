@@ -36,9 +36,7 @@ own installer. Then read the macOS notes in step 8 before wiring autostart.
    bot, not who can see. Keep the group private; don't publish an invite link.
 3. Add your bot to the group and make it an **admin** (needed to read topics
    and — for the 👍-to-confirm feature — to receive reactions). Grant the
-   **Pin messages** and **Delete messages** rights too: task pinning (on by
-   default, `/pin`) pins big task messages and cleans up its own «pinned a
-   message» service lines. Without the rights it degrades to log warnings.
+   **Delete messages** right too: deleting an extra agent deletes its topic.
 4. Get your own numeric Telegram user id (e.g. via
    [@userinfobot](https://t.me/userinfobot)) — that's `ALLOWED_USERS`.
 
@@ -65,8 +63,7 @@ ALLOWED_USERS=123456789
 
 Everything else in `.env.example` is optional — almost all of it off by
 default (the on-by-default exceptions: 👍-to-confirm, 👀 read-ack reactions,
-task pinning and rich-message rendering; each has an env switch documented
-there). Add a voice
+and rich-message rendering; each has an env switch documented there). Add a voice
 key (Deepgram/OpenAI/Gemini/ElevenLabs) if you want speech; leave the whole
 **SERVER-SPECIFIC** section blank — it wires into one particular server's
 extra infra and does nothing unless configured.

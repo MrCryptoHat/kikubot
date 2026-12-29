@@ -349,13 +349,6 @@ class SessionManager:
     # red/green screenshot, one image per agent turn. Off by default — the
     # default chat stays free of tool plumbing. See handlers/diff_view.py.
     diff_mode_topics: set[str] = field(default_factory=set)
-    # Task-pin mode (/pin): a user message that looks like a NEW TASK
-    # (≥ config.pin_tasks_min_chars chars, sent to an idle agent) is pinned
-    # in its topic, so the pinned list reads as the topic's task history.
-    # ON by default everywhere (config.pin_tasks_default); this dict holds
-    # only per-topic /pin overrides, keyed "user_id:thread_id" → bool.
-    # See handlers/task_pin.py.
-    pin_topic_overrides: dict[str, bool] = field(default_factory=dict)
     # Topics that may still hold the old bottom menu keyboard
     # ("user_id:thread_id" keys). Only a message can remove a reply keyboard,
     # so the next agent reply or reaction notice in such a topic carries
@@ -574,7 +567,6 @@ class SessionManager:
             "group_chat_ids": self.group_chat_ids,
             "voice_mode_topics": sorted(self.voice_mode_topics),
             "diff_mode_topics": sorted(self.diff_mode_topics),
-            "pin_topic_overrides": dict(sorted(self.pin_topic_overrides.items())),
             "menu_clear_topics": sorted(self.menu_clear_topics),
             "menu_keyboard_version": MENU_KEYBOARD_VERSION,
             "stopped_docker_agents": sorted(self.stopped_docker_agents),
@@ -792,13 +784,6 @@ class SessionManager:
                 }
                 self.voice_mode_topics = set(state.get("voice_mode_topics", []))
                 self.diff_mode_topics = set(state.get("diff_mode_topics", []))
-                self.pin_topic_overrides = {
-                    str(k): bool(v)
-                    for k, v in state.get("pin_topic_overrides", {}).items()
-                }
-                # Legacy shape (pre default-on): a list of opted-in topics.
-                for key in state.get("pin_mode_topics", []):
-                    self.pin_topic_overrides.setdefault(str(key), True)
                 if state.get("menu_keyboard_version", 1) == MENU_KEYBOARD_VERSION:
                     self.menu_clear_topics = set(state.get("menu_clear_topics", []))
                 else:
@@ -903,7 +888,6 @@ class SessionManager:
                 self.group_chat_ids = {}
                 self.voice_mode_topics = set()
                 self.diff_mode_topics = set()
-                self.pin_topic_overrides = {}
                 self.menu_clear_topics = set()
                 self.stopped_docker_agents = set()
                 self.sub_agent_topics = set()
@@ -1266,21 +1250,6 @@ class SessionManager:
         self.diff_mode_topics.add(key)
         self._save_state()
         return True
-
-    def is_pin_mode(self, user_id: int, thread_id: int | None) -> bool:
-        """Task-pin mode for a topic: /pin override, else the global default."""
-        if thread_id is None:
-            return False
-        return self.pin_topic_overrides.get(
-            f"{user_id}:{thread_id}", config.pin_tasks_default
-        )
-
-    def toggle_pin_mode(self, user_id: int, thread_id: int) -> bool:
-        """Toggle task-pin mode for a topic. Returns new state (True=on)."""
-        new_state = not self.is_pin_mode(user_id, thread_id)
-        self.pin_topic_overrides[f"{user_id}:{thread_id}"] = new_state
-        self._save_state()
-        return new_state
 
     def menu_needs_clearing(self, user_id: int, thread_id: int | None) -> bool:
         """May this topic still hold the old bottom menu keyboard?"""

@@ -57,8 +57,6 @@ Interactive-UI detection, dead-window cleanup (30 s grace; liveness = the pane's
 
 **An unbind is half a kill** — the janitor reaps the now-unbound window 90 s later. So the stale-binding check unbinds only after `STALE_BINDING_GRACE` of the window missing from every listing, never on `TmuxReadError` (tmux unreadable ≠ no windows), and via `unbind_lost_window`, so a window that turns up alive goes back to its topic instead of dying. Before any orphan kill the janitor also asks `topic_remembering_window` — a binding can vanish without that record (a restart between unbind and kill did it once) — and binds only after its notice reached the topic, so a deleted topic never gets a window. That chain killed 21 working agents (2026-10/11): tmux silently cuts a `-F` row that takes over 100 ms to expand (`FORMAT_TIME_LIMIT`), and libtmux read its cut 136-field rows as "no session". Hence `tmux_manager` runs the tmux CLI itself with short formats accepted only whole, and targets windows by `@id`, the session by `$id`, never by name (`-t kikubot` also matches `kikubot-x`).
 
-`task_pin`'s idle check runs on the **pre-send** pane: after the send the agent is busy with this very message. Pinning needs *Pin messages* + *Delete messages* admin rights and fails soft to a WARNING without them.
-
 ## Extension points
 
 - **Post-slash renderers** (`callbacks._POST_SLASH_HANDLERS`) — for TUI-only slash commands that leave no JSONL trace (`/context`, `/status`). The hook captures the pane, parses it, posts a message before the default photo refresh; a parse miss silently falls back to the photo. Another data renderer = one parser module + one dict entry.

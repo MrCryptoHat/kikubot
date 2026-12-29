@@ -47,10 +47,9 @@ async def clear_topic_state(
     # Clear interactive UI state (also deletes message from chat)
     await clear_interactive_msg(user_id, bot, thread_id)
 
-    # Clear voice mode, task-pin override and extra-agent flags
+    # Clear voice mode and extra-agent flags
     key = f"{user_id}:{thread_id}"
     session_manager.voice_mode_topics.discard(key)
-    session_manager.pin_topic_overrides.pop(key, None)
     session_manager.sub_agent_topics.discard(key)
 
     # Clear pending thread state from user_data

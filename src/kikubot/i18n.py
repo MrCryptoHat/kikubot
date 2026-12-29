@@ -203,7 +203,6 @@ STRINGS: dict[str, str] = {
     "bgtask.sent": "⏬ Sent {name}'s running task to the background.",
     "bgtask.nothing_running": "Nothing is running in {name} to send to the background.",
     "bgtask.unsupported": "{name}'s agent has no background for running tasks.",
-    "cmd.pin": "pin big task messages: on/off",
     "cmd.role": "this topic's standing role for its agent",
     "role.none": "This topic has no role yet.\n\nSet one: /role and the text after it — what the agent here does and how it should answer. Every agent in this topic gets it at start, after /clear and after a restart.",
     "role.current": "🎭 This topic's role:\n\n{role}\n\nChange it: /role and the new text. Remove it: /role off",
@@ -258,7 +257,6 @@ STRINGS.update(
         "/voice — spoken replies (needs a TTS key)\n"
         "/diff — send screenshots of code edits\n"
         "/tables — tables: native or screenshots\n"
-        "/pin — pin big task messages in the topic\n"
         "/role — this topic's standing instructions for its agent\n"
         "/react — 👀 “message taken” receipt\n\n"
         "*Good to know:*\n"
@@ -404,8 +402,6 @@ STRINGS.update(
         # through convert_markdown (telegramify), which does the escaping
         # itself and treats `\(...\)` as inline LaTeX math (renders the body
         # as code and eats the parens — bit the en string once).
-        "commands.pin_off": "📌 Task pinning off.",
-        "commands.pin_on": "📌 Task pinning on.\nBig messages ({n}+ characters) sent to an idle agent get pinned — the pinned list becomes this topic's task history. Short replies and mid-work follow-ups are not pinned.",
         "commands.react_off": "👀 Receipt mark off\\.",
         "commands.react_on": "👀 Receipt mark on\\.\nThe bot will put 👀 on your message once the agent picks it up\\.\nTo silence the push — turn off reaction notifications in Telegram settings\\.",
         "commands.refresh": "📸 Refresh",
