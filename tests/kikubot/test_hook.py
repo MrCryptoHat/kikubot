@@ -692,6 +692,8 @@ class TestAgentBrief:
         assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
         assert "(send file: <absolute path>)" in ctx
         assert "(save link: <url> | <title> | <short note>)" in ctx
+        # Claude Code may keep mid-turn text only as a summary (2.1.356).
+        assert "in the final reply of your turn" in ctx
         assert "(send photo: <absolute path>)" in ctx
         assert "inline code" in ctx  # what the reader copies, one tap away
         # The map write must still have happened — stdout is the extra, not

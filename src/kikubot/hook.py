@@ -93,6 +93,9 @@ the same title with a new url, from this topic, replaces the old one.
 Only addresses that stay valid: no temporary previews, no sign-in links, \
 nothing with a password or token in it.
 
+Put every marker, for a file or a link, in the final reply of your turn: what \
+you write between tool calls may never reach the chat.
+
 What breaks a file marker:
 - A relative path, a `~` shortcut, or backticks/quotes around the path — the \
 path is taken verbatim and must be absolute and readable by the kikubot process.

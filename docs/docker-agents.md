@@ -108,7 +108,8 @@ So the contract is small, but strict:
    a path without a marker sends nothing. A permanent link the reader will open
    again goes on its own line as `(save link: <url> | <title> | <short note>)`:
    the chat shows it as a link and it stays in the list of links;
-   `(drop link: <url>)` removes one. No temporary previews, sign-in links or
+   `(drop link: <url>)` removes one. Put markers in the final reply of the turn:
+   text between tool calls may never reach the chat. No temporary previews, sign-in links or
    addresses with a password or token.' \
      '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
    ```
