@@ -136,6 +136,22 @@ def worktree_path(repo_name: str, slug: str) -> Path:
     return worktree_root() / repo_name / slug
 
 
+def main_repo_of(path: Path) -> Path:
+    """The project folder ``path`` stands for: the main checkout if it is a
+    git worktree, else ``path`` itself — symlinks resolved, so one folder has
+    one name. Blocking (reads the ``.git`` pointer file)."""
+    path = Path(os.path.realpath(path))
+    try:
+        pointer = (path / ".git").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return path  # a plain folder, or a main checkout: .git is a directory
+    # «gitdir: <main>/.git/worktrees/<name>»; a submodule points elsewhere.
+    gitdir = Path(os.path.realpath(path / pointer.removeprefix("gitdir:").strip()))
+    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        return gitdir.parents[2]
+    return path
+
+
 def is_git_repo(path: Path | None) -> bool:
     """True iff ``path`` is a git repo root (has a ``.git`` entry).
 

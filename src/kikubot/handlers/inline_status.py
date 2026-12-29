@@ -1,4 +1,4 @@
-"""Inline queries ``status``, ``sessions``, ``screen``, ``keys``, ``role``, ``ask``, ``voice`` — agents' status and terminal.
+"""Inline queries ``status``, ``sessions``, ``screen``, ``keys``, ``role``, ``links``, ``ask``, ``voice`` — agents' status and terminal.
 
 Inert until the bot owner enables inline mode in @BotFather (/setinline):
 Telegram sends no inline queries before that. Shapes:
@@ -17,6 +17,9 @@ Telegram sends no inline queries before that. Shapes:
   terminal and answer with its screen (inline_keys.py); same topic check.
 - ``role <chat_id>:<thread_id>`` — that topic's /role text, for a client's
   role editor to start from; same topic check.
+- ``links <chat_id>:<thread_id>`` — the links saved for that topic's project
+  (project_links.py); ``links <chat_id>:<thread_id> del <id> .`` removes one.
+  The topic must be the user's, but its agent needn't be running.
 - ``ask <chat_id>:<thread_id>`` — the question the agent waits on, whole,
   for a client's answer sheet; same topic check. Kind ``widget`` (its
   AskUserQuestion, answered with ``/answer``, handlers/ask_answer.py) or
@@ -65,6 +68,7 @@ from ..ask_state import ask_json
 from ..config import config
 from ..i18n import tr
 from ..pane_screen import MAX_BACK, MAX_PARTS, screen_messages
+from ..project_links import links_messages, store as link_store
 from ..session import TOPIC_ROLE_MAX_CHARS, session_manager
 from . import effective_user, is_user_allowed, pane_cache
 from .inline_keys import parse_keys_query, run_keys
@@ -81,6 +85,11 @@ logger = logging.getLogger(__name__)
 _TARGETED = re.compile(r"^\s*status\s+(-?\d+):(\d+)\s*$", re.IGNORECASE)
 _ROLE = re.compile(r"^\s*role\s+(-?\d+):(\d+)\s*$", re.IGNORECASE)
 _ASK = re.compile(r"^\s*ask\s+(-?\d+):(\d+)\s*$", re.IGNORECASE)
+# The closing dot marks a finished query, as in `keys`.
+_LINKS = re.compile(
+    r"^\s*links\s+(-?\d+):(\d+)(?:\s+del\s+([0-9a-f]{1,16})\s+\.)?\s*$",
+    re.IGNORECASE,
+)
 _SESSIONS = re.compile(r"^\s*sessions\s+(-?\d+)\s*$", re.IGNORECASE)
 _SCREEN = re.compile(
     r"^\s*screen\s+(-?\d+):(\d+)((?:\s+(?:back=\d+|h=[0-9a-f]{6,40}))*)\s*$",
@@ -136,6 +145,34 @@ async def _answer_role(
         cache_time=0,
         is_personal=True,
     )
+
+
+def parse_links_target(query: str) -> tuple[int, int, str] | None:
+    """(chat_id, thread_id, id to delete or "") from ``links …``, else None."""
+    m = _LINKS.match(query)
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
+
+
+async def _answer_links(
+    query: InlineQuery, user_id: int, chat_id: int, thread_id: int, delete: str
+) -> None:
+    """Answer ``links``: ``links.v1.json`` and its parts; [] for a foreign topic.
+
+    Not ``resolve_topic_binding``: the links outlive the agent's session. The
+    chat id the bot stored for this user's topic is the same check without it.
+    """
+    project = None
+    if session_manager.resolve_chat_id(user_id, thread_id) == chat_id:
+        project = await session_manager.topic_project(user_id, thread_id)
+    if project is None:
+        await query.answer([], cache_time=0, is_personal=True)
+        return
+    if delete:
+        link_store.drop(project.source, link_id=delete)
+    messages = links_messages(project, link_store.links(project.source))
+    await _answer(query, _articles(messages), cache_time=0, is_personal=True)
 
 
 def parse_sessions_target(query: str) -> int | None:
@@ -441,6 +478,10 @@ async def inline_status_handler(
     role_target = parse_role_target(query.query)
     if role_target is not None:
         await _answer_role(query, user.id, *role_target)
+        return
+    links_target = parse_links_target(query.query)
+    if links_target is not None:
+        await _answer_links(query, user.id, *links_target)
         return
     ask_target = parse_ask_target(query.query)
     if ask_target is not None:

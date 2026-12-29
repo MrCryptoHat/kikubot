@@ -268,8 +268,14 @@ async def _provision_tmux_sibling(
     parent's runtime removed the one choice a parallel agent exists for
     (operator request 2026-09-04).
     """
-    ws = session_manager.get_window_state(parent_wid)
-    cwd = ws.cwd
+    # The parent topic's own folder: the window's cwd follows its agent into
+    # subfolders, and the sibling belongs to the project, not to one of those.
+    remembered = (
+        session_manager.get_remembered_directory(user_id, parent_thread)
+        if parent_thread is not None
+        else None
+    )
+    cwd = remembered or session_manager.get_window_state(parent_wid).cwd
     if not cwd or not Path(cwd).is_dir():
         return False, tr("sib.no_parent")
     parent_display = session_manager.get_display_name(parent_wid)

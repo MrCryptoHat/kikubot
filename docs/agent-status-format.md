@@ -27,6 +27,7 @@ JSON described here. Nothing in it is specific to one client.
 | `screen <chat_id>:<thread_id> [back=<N>]` | the agent's terminal as text, see [Screen](#screen) |
 | `keys <chat_id>:<thread_id> <seq> <token> … .` | press keys in that terminal, answered with its screen, see [Keys](#keys) |
 | `role <chat_id>:<thread_id>` | `role.v1.json`: the topic's role text, for the role editor, see [Role](#role) |
+| `links <chat_id>:<thread_id>`, `links <chat_id>:<thread_id> del <id> .` | `links.v1.json`: the permanent links kept for the topic's project, see [Links](#links) |
 | `voice <chat_id>:<thread_id> up <id> <i>/<n> <data>`, `voice <chat_id>:<thread_id> <id>` | `voice.v1.json`: a piece of a voice call's offer, and how that call with a Codex agent started, see [voice-format.md](voice-format.md) |
 | empty, `status`, or a name | one card per agent of the asking user, filtered by name |
 
@@ -391,6 +392,51 @@ the meta comes alone with `parts` 0.
 `role` is `""` when the topic has none. Same topic check as `status`; a
 topic without an agent gets no results. The text is the user's own, which is
 why it is not in the status JSON.
+
+## Links
+
+Agents keep a project's permanent links (a dashboard, a published page) by
+writing `(save link: <url> | <title> | <note>)` in a reply; the chat shows an
+ordinary link in its place, and `(drop link: <url>)` takes one out. The bot
+holds the lists in `~/.kikubot/project_links.json` and nowhere else: **back
+that file up**.
+
+`links <chat_id>:<thread_id>` answers `links.v1.json`:
+
+```json
+{
+  "v": 1,
+  "host": "server",
+  "project": "webapp",
+  "key": "3f9c0a1b2c4d",
+  "parts": 1,
+  "links": [
+    {"id": "9be1c2d3", "title": "Dashboard", "url": "https://stats.example.com/",
+     "note": "Sign-ups by day", "added": 1798500000, "thread": 123}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `project` | the project's name, to show |
+| `key` | the project's id on this bot, the same from any of its topics; two bots never share one list |
+| `parts` | how many articles the list takes. The rest are `links.v1.2.json`, `links.v1.3.json`…, each `{"v": 1, "links": […]}` |
+| `links` | newest first, at most 100 a project |
+| `links[].note` | may be `""` |
+| `links[].added` | when it was first saved, unix seconds; an update keeps it |
+| `links[].thread` | the topic it was first saved from, which may be gone by now |
+
+- An empty list is `"links": []`. A foreign topic, or one the bot never saw a
+  project in, gets no results; neither does a bot too old for the query.
+- The topic's agent needn't be running.
+- `links <chat_id>:<thread_id> del <id> .` removes a link and answers with the
+  list after it. The dot ends the query, so a half-typed one deletes nothing;
+  an unknown id is not an error.
+- A project is the topic's folder; a worktree counts as its base repo, a
+  container with all its ➕ agents as one project.
+- Addresses are http(s) only, with no login in them and never `localhost`.
+  Titles and notes are an agent's words: show the address's host next to them.
 
 ## Ask
 

@@ -8,6 +8,13 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Added
 
+- **A project's permanent links in one list.** An agent that hands over a
+  dashboard or a published page writes `(save link: <url> | <title> | <note>)`;
+  the chat shows a link, and a client reads the project's whole list with the
+  inline query `links` (and deletes from it) —
+  [docs/agent-status-format.md](docs/agent-status-format.md#links). Worktrees,
+  ➕ siblings and container agents share their project's list. It lives only in
+  `~/.kikubot/project_links.json`: back it up.
 - **The bot knows an agent's turn runs without reading the screen.** Claude
   windows it starts fire async hooks (turn start, tool, end, interrupt, a
   failed request, compaction) and Codex's rollout marks each turn; a busy
@@ -146,6 +153,8 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **A ➕ agent starts in the project's folder**, not in the subfolder its
+  parent's agent happened to be working in.
 - **A voice call no longer fails on a long conversation in a non-Latin
   script.** The conversation's tail is read from a fixed distance to its end;
   when that point fell inside a letter, every call to the topic got `failed`

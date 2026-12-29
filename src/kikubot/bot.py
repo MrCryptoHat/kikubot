@@ -147,7 +147,7 @@ from .runtimes import get_runtime
 from .handlers.provisioning import wait_for_topic
 from . import codex_voice
 from .handlers import quiet_turn, voice_call, voice_relay
-from .handlers import send_markers
+from .handlers import link_markers, send_markers
 from .handlers.reaction_confirm import handle_message_reaction
 from .handlers.task_pin import (
     pin_task_message,
@@ -1003,6 +1003,14 @@ async def handle_new_message(msg: NewMessage, bot: Bot) -> None:
                 thread_id=thread_id,
             )
             continue
+
+        # `(save link: …)` / `(drop link: …)`: carried out first, since much
+        # below takes a text another way — read out in a call, dropped from a
+        # quiet turn, edited into the message above a question.
+        if msg.content_type == "text" and msg.role == "assistant":
+            msg.text = await link_markers.apply_link_markers(
+                user_id, thread_id, msg.text
+            )
 
         # A voice call waiting on this agent sees every event; the call's own
         # prompt stays out of the chat (the request was posted already).

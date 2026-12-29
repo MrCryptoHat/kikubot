@@ -514,6 +514,10 @@ STRINGS.update(
         # -- links --
         "links.header": "🔗 Links",
         "links.overflow": "… and {extra} more",
+        "links.removed": "🗑 Removed from the project's links: {title}",
+        "links.not_in_list": "🗑 This link wasn't in the project's list: {url}",
+        "links.not_saved": "⚠️ Couldn't save this link: {url}",
+        "links.full": "⚠️ This link wasn't saved, the project already has {max}. Remove one first: {url}",
         # -- media --
         "media.unsupported": "⚠ The bot can't open this kind of message, so it didn't reach the agent.",
         "media.use_topic": "❌ Please use a named topic. Create a new topic to start a session.",

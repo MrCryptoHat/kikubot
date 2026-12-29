@@ -50,7 +50,7 @@ PHOTO_MAX_BYTES = 10 * 1024 * 1024
 ALBUM_MAX = 10
 
 
-def _code_ranges(text: str) -> list[tuple[int, int]]:
+def code_ranges(text: str) -> list[tuple[int, int]]:
     """``[start, end)`` spans of fenced blocks and inline code in ``text``.
 
     An unclosed fence runs to the end, as Markdown renders it.
@@ -83,7 +83,7 @@ def _code_ranges(text: str) -> list[tuple[int, int]]:
 
 def _live_markers(text: str) -> list[re.Match[str]]:
     """The markers to act on: every one outside code."""
-    code = _code_ranges(text)
+    code = code_ranges(text)
     return [
         m
         for m in MARKER_RE.finditer(text)

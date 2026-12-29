@@ -2,7 +2,7 @@
 
 Called by Claude Code's SessionStart hook to maintain a window↔session
 mapping in <KIKUBOT_DIR>/session_map.json, and to hand the starting session
-kikubot's agent briefing (the `(send file: …)` / `(send photo: …)` protocol) as SessionStart
+kikubot's agent briefing (the `(send file: …)`, `(save link: …)` protocol) as SessionStart
 context. On PreToolUse/PostToolUse of AskUserQuestion (registered only in the
 --settings file of the bot's own windows) it keeps the pending question in
 <KIKUBOT_DIR>/asks/<session_id>.json (see ask_state.py). With ``--turn``
@@ -84,7 +84,16 @@ Several markers in one reply send several files; one marker per file — pick \
 the one that fits, never both for the same file. Naming a path without the \
 marker ("saved it to /tmp/out.pdf") sends nothing.
 
-What breaks it:
+To KEEP A LINK the reader will open again (a dashboard, an admin page, a site \
+you published), write it on its own line as a marker instead of a plain link:
+- `(save link: <url> | <title> | <short note>)` — the chat shows it as a link, \
+and it stays in the project's list of links. The same url again updates it; \
+the same title with a new url, from this topic, replaces the old one.
+- `(drop link: <url>)` — takes one that no longer works out of the list.
+Only addresses that stay valid: no temporary previews, no sign-in links, \
+nothing with a password or token in it.
+
+What breaks a file marker:
 - A relative path, a `~` shortcut, or backticks/quotes around the path — the \
 path is taken verbatim and must be absolute and readable by the kikubot process.
 - A marker inside backticks or a code block — it is shown as text, not sent.

@@ -2714,3 +2714,40 @@ class TestRecentMessagesFromAnOffset:
             f.write(b'{"type": "user", "message": {"content": "' + "я".encode()[:1])
         messages, _ = await mgr.get_recent_messages("@1")
         assert [m["text"] for m in messages] == ["первый", "второй"]
+
+
+class TestTopicProject:
+    """Which project a topic's links belong to (project_links.py)."""
+
+    async def test_folder_topics_and_their_symlink_are_one_project(
+        self, mgr, tmp_path
+    ) -> None:
+        real = tmp_path / "mnt" / "webapp"
+        real.mkdir(parents=True)
+        (tmp_path / "webapp").symlink_to(real)
+        mgr.thread_directory_memory = {1: {10: str(real), 11: str(tmp_path / "webapp")}}
+        one, two = [await mgr.topic_project(1, t) for t in (10, 11)]
+        assert one.key == two.key and one.title == "webapp"
+
+    async def test_worktree_belongs_to_its_base_repo(self, mgr, tmp_path) -> None:
+        from kikubot.worktrees import WorktreeMeta
+
+        repo, wt = tmp_path / "webapp", tmp_path / "wt" / "hero"
+        repo.mkdir()
+        mgr.thread_directory_memory = {1: {10: str(repo), 11: str(wt)}}
+        mgr.worktree_meta = {
+            1: {11: WorktreeMeta(str(repo), "webapp", "wt/hero", "main", str(wt), "x")}
+        }
+        assert (await mgr.topic_project(1, 11)).key == (
+            await mgr.topic_project(1, 10)
+        ).key
+
+    async def test_container_siblings_share_one_project(self, mgr) -> None:
+        mgr.thread_bindings = {1: {10: "docker:helper", 11: "docker:helper/taxi"}}
+        mgr.topic_titles = {"1:11": "Helper ✚ taxi"}
+        main, sibling = [await mgr.topic_project(1, t) for t in (10, 11)]
+        assert main.key == sibling.key
+        assert (main.title, sibling.title) == ("helper", "Helper")
+
+    async def test_unknown_topic_has_none(self, mgr) -> None:
+        assert await mgr.topic_project(1, 99) is None

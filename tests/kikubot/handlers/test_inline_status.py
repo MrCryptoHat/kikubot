@@ -656,3 +656,62 @@ async def test_sessions_names_the_error_an_idle_topic_stopped_on(
         query.answer.call_args.args[0][0].input_message_content.message_text
     )
     assert data["errors"] == {"47": "temporary"}
+
+
+# --- links -------------------------------------------------------------------
+
+
+def test_parse_links_target():
+    parse = inline_status.parse_links_target
+    assert parse(f"links {CHAT}:42") == (CHAT, 42, "")
+    assert parse(f"links {CHAT}:42 del 0a1b2c3d .") == (CHAT, 42, "0a1b2c3d")
+    # Still being typed: no closing dot, nothing to delete yet.
+    assert parse(f"links {CHAT}:42 del 0a1b") is None
+    assert parse("links") is None
+
+
+@pytest.fixture
+def links(env, tmp_path, monkeypatch):
+    from kikubot import project_links
+
+    monkeypatch.setattr(project_links, "kikubot_dir", lambda: tmp_path)
+    store = project_links.LinkStore()
+    monkeypatch.setattr(inline_status, "link_store", store)
+    env.topic_project = AsyncMock(
+        return_value=project_links.Project("dir:/home/user/webapp", "webapp")
+    )
+    return store
+
+
+async def _ask_links(monkeypatch, uid, text):
+    update, query = _update(monkeypatch, uid, text)
+    await inline_status.inline_status_handler(update, _ctx())
+    assert query.answer.call_args.kwargs == {"cache_time": 0, "is_personal": True}
+    return query.answer.call_args.args[0]
+
+
+async def test_links_lists_and_deletes(links, monkeypatch):
+    a = links.save("dir:/home/user/webapp", "https://a.example/", "A", "n", 42)
+    links.save("dir:/home/user/webapp", "https://b.example/", "B", "", 43)
+    (article,) = await _ask_links(monkeypatch, OWNER, f"links {CHAT}:42")
+    assert article.id == "links.v1.json"
+    data = json.loads(article.input_message_content.message_text)
+    assert data["project"] == "webapp" and data["parts"] == 1
+    assert {x["title"]: x["thread"] for x in data["links"]} == {"A": 42, "B": 43}
+
+    (article,) = await _ask_links(monkeypatch, OWNER, f"links {CHAT}:42 del {a.id} .")
+    data = json.loads(article.input_message_content.message_text)
+    assert [x["title"] for x in data["links"]] == ["B"]
+
+
+async def test_links_outlive_the_agents_session(links, env, monkeypatch):
+    env.bindings = {}
+    assert len(await _ask_links(monkeypatch, OWNER, f"links {CHAT}:42")) == 1
+
+
+async def test_links_of_a_foreign_topic_are_not_answered_or_deleted(links, monkeypatch):
+    a = links.save("dir:/home/user/webapp", "https://a.example/", "A", "", 42)
+    assert await _ask_links(monkeypatch, OWNER, f"links -100999:42 del {a.id} .") == []
+    monkeypatch.setattr(inline_status, "is_user_allowed", lambda uid: True)
+    assert await _ask_links(monkeypatch, 222, f"links {CHAT}:42 del {a.id} .") == []
+    assert len(links.links("dir:/home/user/webapp")) == 1

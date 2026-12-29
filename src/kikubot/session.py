@@ -44,6 +44,7 @@ from .docker_driver import (
     sub_tmux_session,
 )
 from .pane_screen import PaneScreen
+from .project_links import Project
 from .runtimes import AgentRuntime, get_runtime
 from .terminal_keys import CLEAR_KEY, EXIT_KEYS, FINAL_KEYS, KeyToken, exit_armed
 from . import topic_titles
@@ -58,7 +59,7 @@ from .utils import (
     schedule_async_json_write,
 )
 from .voice.safety import Reservation, VoiceBudget
-from .worktrees import WorktreeMeta, agent_name
+from .worktrees import WorktreeMeta, agent_name, main_repo_of
 
 logger = logging.getLogger(__name__)
 
@@ -1329,6 +1330,32 @@ class SessionManager:
         key = f"{user_id}:{thread_id}"
         known = self.topic_titles.get(key) or self.topic_agent_names.get(key)
         return topic_titles.project(known) if known else fallback
+
+    async def topic_project(self, user_id: int, thread_id: int) -> Project | None:
+        """The project this topic works on, whether or not its agent runs.
+
+        A container is one project with all its siblings (they share its
+        files); a 🌳 worktree belongs to its base repo; any other topic to the
+        folder it was started in — not to the window's current cwd, which
+        follows the agent into subfolders. None: the bot never saw a folder.
+        """
+        docker = self.split_docker_binding(
+            self.get_window_for_thread(user_id, thread_id) or ""
+        )
+        if docker:
+            agent = docker[0]
+            return Project(
+                f"docker:{agent}", self.project_title(user_id, thread_id, agent)
+            )
+        meta = self.get_worktree_meta(user_id, thread_id)
+        folder = (
+            meta.repo if meta else self.get_remembered_directory(user_id, thread_id)
+        )
+        if not folder:
+            return None
+        # In a thread: the folder may be on a network mount.
+        root = await asyncio.to_thread(main_repo_of, Path(folder))
+        return Project(f"dir:{root}", self.project_title(user_id, thread_id, root.name))
 
     def topic_window_name(self, user_id: int, thread_id: int | None) -> str | None:
         """The window name for this topic's agent: its title without the mark.

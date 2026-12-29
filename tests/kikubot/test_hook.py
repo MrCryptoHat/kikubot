@@ -691,6 +691,7 @@ class TestAgentBrief:
         ctx = payload["hookSpecificOutput"]["additionalContext"]
         assert payload["hookSpecificOutput"]["hookEventName"] == "SessionStart"
         assert "(send file: <absolute path>)" in ctx
+        assert "(save link: <url> | <title> | <short note>)" in ctx
         assert "(send photo: <absolute path>)" in ctx
         assert "inline code" in ctx  # what the reader copies, one tap away
         # The map write must still have happened — stdout is the extra, not

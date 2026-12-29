@@ -223,7 +223,10 @@ class TestProvisionTmuxSibling:
         monkeypatch.setattr("kikubot.topic_titles.INLINE", True)
         sm = MagicMock()
         sm._is_docker_binding.return_value = False
-        sm.get_window_state.return_value = MagicMock(cwd=str(tmp_path))
+        # The parent's agent went into a subfolder; the sibling must not.
+        (tmp_path / "docs").mkdir()
+        sm.get_window_state.return_value = MagicMock(cwd=str(tmp_path / "docs"))
+        sm.get_remembered_directory.return_value = str(tmp_path)
         sm.get_display_name.return_value = "my-app-2"
         sm.project_title.return_value = "My App"
         bot = _bot()
@@ -240,6 +243,8 @@ class TestProvisionTmuxSibling:
         # The agent keeps its old-shape name; the bot records the title.
         assert sm.set_topic_agent_name.call_args.args[2] == "my-app-2-notes"
         sm.set_topic_title.assert_called_once_with(100, 777, "My App ✚ notes")
+        sm.get_remembered_directory.assert_called_once_with(100, 42)
+        assert sm.record_thread_directory.call_args.args[2] == str(tmp_path)
 
     @pytest.mark.asyncio
     async def test_missing_cwd_is_refused(self) -> None:

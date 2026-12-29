@@ -187,3 +187,18 @@ def test_sync_wrapper_runs():
 
 async def _noop() -> None:
     return None
+
+
+async def test_main_repo_of(repo: Path, tmp_path: Path):
+    """A worktree (and a sibling topic opened on one, which has no meta)
+    stands for its main checkout; anything else for itself."""
+    wt_path = tmp_path / "wt" / "hero"
+    ok, msg = await wt.add_worktree(repo, wt_path, "wt/hero", "main")
+    assert ok, msg
+    assert wt.main_repo_of(wt_path) == repo.resolve()
+    assert wt.main_repo_of(repo) == repo.resolve()
+    module = tmp_path / "module"
+    module.mkdir()
+    (module / ".git").write_text("gitdir: ../proj/.git/modules/module\n")
+    assert wt.main_repo_of(module) == module.resolve()
+    assert wt.main_repo_of(tmp_path / "gone") == (tmp_path / "gone").resolve()

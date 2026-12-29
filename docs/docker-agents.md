@@ -87,7 +87,9 @@ So the contract is small, but strict:
    The host-side hook (`kikubot hook`) also briefs the starting session on the
    `(send file: …)` / `(send photo: …)` protocol — nothing in Claude Code hints
    at those markers, so an agent that was never told about them answers "I saved
-   it to /tmp/report.pdf" and no attachment is ever sent. It also tells the
+   it to /tmp/report.pdf" and no attachment is ever sent. It teaches
+   `(save link: …)` / `(drop link: …)` too, which keep the project's
+   [permanent links](agent-status-format.md#links). It also tells the
    session to put what the reader will copy (an address, a phone number) in
    inline code, which a tap in Telegram copies whole. A container hook is your own script, so add
    the same briefing to it — print it on stdout as SessionStart context (mind
@@ -103,7 +105,11 @@ So the contract is small, but strict:
    at in the chat, `(send photo: /workspace/<path>)` shows it inline instead
    (JPEG, PNG or WebP up to 10 MB; Telegram recompresses it). One marker per
    file. A marker inside backticks or a code block is shown, not sent. Naming
-   a path without a marker sends nothing.' \
+   a path without a marker sends nothing. A permanent link the reader will open
+   again goes on its own line as `(save link: <url> | <title> | <short note>)`:
+   the chat shows it as a link and it stays in the list of links;
+   `(drop link: <url>)` removes one. No temporary previews, sign-in links or
+   addresses with a password or token.' \
      '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}'
    ```
 
