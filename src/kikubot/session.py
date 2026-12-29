@@ -3484,12 +3484,12 @@ class SessionManager:
         if not file_path or not file_path.exists():
             return [], 0
 
-        # Read JSONL entries (optionally filtered by byte range)
+        # Read JSONL entries (optionally filtered by byte range). In bytes: a
+        # start or an end inside a multibyte char must cost that one line, which
+        # isn't whole JSON anyway, not raise UnicodeDecodeError for all of them.
         entries: list[dict] = []
         try:
-            async with aiofiles.open(
-                file_path, "r", encoding="utf-8", opener=regular_opener
-            ) as f:
+            async with aiofiles.open(file_path, "rb", opener=regular_opener) as f:
                 if start_byte > 0:
                     await f.seek(start_byte)
 
@@ -3500,10 +3500,11 @@ class SessionManager:
                         if current_pos >= end_byte:
                             break
 
-                    line = await f.readline()
-                    if not line:
+                    raw = await f.readline()
+                    if not raw:
                         break
 
+                    line = raw.decode("utf-8", errors="replace")
                     data = TranscriptParser.parse_line(line)  # generic JSON line
                     if data:
                         entries.append(data)

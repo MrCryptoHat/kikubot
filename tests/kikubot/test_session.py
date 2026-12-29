@@ -2674,3 +2674,43 @@ class TestReadSessionTitle:
         fifo = tmp_path / "s.jsonl"
         os.mkfifo(fifo)
         assert _read_session_title(fifo) is None
+
+
+class TestRecentMessagesFromAnOffset:
+    """History read from a byte offset, which knows nothing of characters."""
+
+    @pytest.fixture
+    def transcript(self, mgr, tmp_path, monkeypatch):
+        path = tmp_path / "s.jsonl"
+        lines = [
+            json.dumps(
+                {"type": "user", "message": {"role": "user", "content": text}},
+                ensure_ascii=False,
+            ).encode()
+            + b"\n"
+            for text in ("первый", "второй")
+        ]
+        path.write_bytes(b"".join(lines))
+        monkeypatch.setattr(
+            mgr,
+            "resolve_session_for_window",
+            AsyncMock(return_value=MagicMock(file_path=str(path))),
+        )
+        return path, len(lines[0])
+
+    async def test_a_start_inside_a_letter_costs_only_that_line(
+        self, mgr: SessionManager, transcript
+    ) -> None:
+        _, second = transcript
+        for start in range(1, second + 1):
+            messages, _ = await mgr.get_recent_messages("@1", start_byte=start)
+            assert [m["text"] for m in messages] == ["второй"], start
+
+    async def test_a_letter_half_written_at_the_end_is_skipped(
+        self, mgr: SessionManager, transcript
+    ) -> None:
+        path, _ = transcript
+        with path.open("ab") as f:
+            f.write(b'{"type": "user", "message": {"content": "' + "я".encode()[:1])
+        messages, _ = await mgr.get_recent_messages("@1")
+        assert [m["text"] for m in messages] == ["первый", "второй"]

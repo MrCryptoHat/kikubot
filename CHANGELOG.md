@@ -146,6 +146,10 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **A voice call no longer fails on a long conversation in a non-Latin
+  script.** The conversation's tail is read from a fixed distance to its end;
+  when that point fell inside a letter, every call to the topic got `failed`
+  («Codex refused») until the agent wrote something more.
 - A working agent no longer reads as idle while Claude Code shows its «1: Bad
   2: Fine 3: Good 0: Dismiss» rating row above the input box.
 - **The bot answers in topics Telegram won't let it address.** In some new
