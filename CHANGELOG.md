@@ -159,6 +159,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Fixed
 
+- **The bot starts without a network and connects when there is one.** With
+  Telegram out of reach at that second it gave up after one try and stayed
+  down, after a reboot too.
 - **A ➕ agent starts in the project's folder**, not in the subfolder its
   parent's agent happened to be working in.
 - **A voice call no longer fails on a long conversation in a non-Latin

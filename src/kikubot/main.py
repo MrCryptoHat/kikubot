@@ -200,7 +200,10 @@ def main() -> None:
     from telegram.error import InvalidToken
 
     try:
-        application.run_polling(allowed_updates=allowed_updates)
+        # PTB's default gives the first connection one try: a network blip at
+        # that moment (a restart, a reboot before Wi-Fi is up) ended the
+        # process, and nothing starts it again. A bad token still stops at once.
+        application.run_polling(allowed_updates=allowed_updates, bootstrap_retries=-1)
     except InvalidToken:
         print()
         print("Error: Telegram rejected TELEGRAM_BOT_TOKEN.")
