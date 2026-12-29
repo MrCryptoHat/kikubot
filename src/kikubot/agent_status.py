@@ -38,6 +38,7 @@ from .runtimes import (
     CODEX_RUNTIME,
     AgentRuntime,
     AgentUsage,
+    ModelOption,
     UsageLimit,
     get_runtime,
     limit_id,
@@ -47,6 +48,8 @@ logger = logging.getLogger(__name__)
 
 FORMAT_VERSION = 1
 MAX_JSON_CHARS = 4000  # Telegram caps an inline result's message_text at 4096
+# The inline result that carries the model picker's older models.
+MORE_MODELS_RESULT = "status.v1.models.json"
 # Over the cap, sections go in this order: the long lists first, the session
 # menu last. Dropped from the end, the menu (~1.6 KB, always last) went first,
 # and a client lost every action on a busy agent (2026-11-11).
@@ -122,6 +125,7 @@ ACTION_ICONS = frozenset(
     | {"restart", "stop", "model", "context", "delete", "role"}
 )
 
+_models: dict[str, tuple[ModelOption, ...]] = {}  # by runtime name
 _panes: dict[str, tuple[float, str | None]] = {}
 _usage: dict[str, AgentUsage] = {}
 # Per session: the newest turn-ending API error's text, until a reply follows.
@@ -169,6 +173,12 @@ def note_usage(session_id: str, usage: AgentUsage) -> None:
     )
 
 
+def note_models(runtime: str, models: tuple[ModelOption, ...]) -> None:
+    """Keep the CLI's model menu; a failed ask (()) keeps the one before."""
+    if models:
+        _models[runtime] = models
+
+
 def forget(binding: str) -> None:
     """Drop the pane note of a binding that went away."""
     _panes.pop(binding, None)
@@ -206,6 +216,9 @@ class AgentStatus:
     branch: str | None = None
     files: list[str] = field(default_factory=list)  # project-relative
     agents: list[tuple[str, str]] = field(default_factory=list)  # (key, description)
+    # The CLI's own model menu (note_models). Without it the picker falls back
+    # to the runtime's aliases and the next two fields.
+    models: tuple[ModelOption, ...] = ()
     # alias → readable name with version, from models seen on this machine
     alias_names: dict[str, str] = field(default_factory=dict)
     # A newer version of the selected model's family was seen: the alias means
@@ -451,6 +464,19 @@ class AgentStatus:
             out.pop("sections", None)
             out.pop("summary", None)
 
+    def more_models_json(self) -> str | None:
+        """The rest of the model menu, as a result of its own: ``to_json`` has
+        no room for it. None when the picker names no such result."""
+        picked = _picked_model(self)
+        rest = [m for m in self.models if m.older and m != picked]
+        if picked is None or not rest:
+            return None
+        return json.dumps(
+            {"v": 1, "options": [{"id": m.id, "label": m.label} for m in rest]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
     def summary(self) -> str:
         """One line for an inline result's description."""
         parts = [tr(f"astatus.state.{self.state}") if self.state else ""]
@@ -499,11 +525,44 @@ class AgentStatus:
         return "\n".join(lines)
 
 
+def _picked_model(st: AgentStatus) -> ModelOption | None:
+    """The session's model as a line of the CLI's menu; None without a menu."""
+    if not st.models or not st.model_id:
+        return None
+    mine = st.model_id.lower()
+    # A 1M-context id («…[1m]») may have a line of its own, or none.
+    for same in (str.lower, _base_model):
+        for m in st.models:
+            if same(m.model) == same(mine):
+                return m
+    # Gone from the menu, still run by this session.
+    return ModelOption(st.model_id, st.model or st.model_id, st.model_id, older=True)
+
+
 def _model_section(st: AgentStatus, aliases: tuple[tuple[str, str], ...]) -> dict:
-    """The model picker: the CLI's aliases, or just the current model + /model."""
+    """The model picker: the CLI's own menu, else its aliases, else just the
+    current model + /model."""
+    sec: dict = {"type": "choice", "id": "model", "title": tr("astatus.sec.model")}
+    picked = _picked_model(st)
+    if picked is not None:
+        shown = [m for m in st.models if not m.older]
+        if picked not in shown:  # an older one: next to its family's newest
+            at = next((i for i, m in enumerate(shown) if m.id in picked.model), -1)
+            shown.insert(at + 1, picked)
+        sec.update(
+            subtitle=tr("astatus.model_scope"),
+            selected=picked.id,
+            command="/model {id}",
+            options=[{"id": m.id, "label": m.label} for m in shown],
+        )
+        if any(m.older and m != picked for m in st.models):
+            sec["more"] = {
+                "label": tr("astatus.more_models"),
+                "result": MORE_MODELS_RESULT,
+            }
+        return sec
     current = (st.model_id or st.model or "").lower()
     selected = next((a for a, _ in aliases if a in current), None)
-    sec: dict = {"type": "choice", "id": "model", "title": tr("astatus.sec.model")}
     if selected is None:
         # No alias list (or an unknown model): show it; a tap opens the CLI's
         # own picker.
@@ -1242,6 +1301,10 @@ def build_status(
         elif _base_model(usage.model) != _base_model(snap_model.get("id") or ""):
             st.model_running = rt.pretty_model(usage.model)
 
+    if spends_host_account(binding):
+        # The host's menu is its account's; a container signed in on its own
+        # may have other models.
+        st.models = _models.get(runtime, ())
     observed = observed_models() if rt.model_aliases else {}
     if rt.model_aliases:
         ids = set(observed) | {u.model for u in _usage.values() if u.model}

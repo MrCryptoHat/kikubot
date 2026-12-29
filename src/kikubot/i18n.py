@@ -138,6 +138,7 @@ STRINGS: dict[str, str] = {
     "astatus.item.version": "Claude Code",
     "astatus.item.style": "Output style",
     "astatus.model_scope": "Also becomes the default for new sessions",
+    "astatus.more_models": "More models",
     "astatus.effort_scope": "Saved for this model: applies to every session that uses it",
     "astatus.effort.low": "Low",
     "astatus.effort.medium": "Medium",

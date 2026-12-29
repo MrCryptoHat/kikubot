@@ -22,7 +22,7 @@ JSON described here. Nothing in it is specific to one client.
 
 | Query | Results |
 |---|---|
-| `status <chat_id>:<thread_id>` | `status` (the card) and `status.v1.json` (JSON) for that topic's agent |
+| `status <chat_id>:<thread_id>` | `status` (the card) and `status.v1.json` (JSON) for that topic's agent; `status.v1.models.json` when the model picker has [more options](#sections--the-server-driven-sheet) |
 | `sessions <chat_id>` | `sessions.v1.json`: the state of every topic in that group with an agent, see [Sessions](#sessions) |
 | `screen <chat_id>:<thread_id> [back=<N>]` | the agent's terminal as text, see [Screen](#screen) |
 | `keys <chat_id>:<thread_id> <seq> <token> … .` | press keys in that terminal, answered with its screen, see [Keys](#keys) |
@@ -118,14 +118,14 @@ a busy agent some sections are left out: `files` first, then `agents` and
 | `meter` | `pct`, `caption` («86k of 200k») |
 | `meters` | `items[]`: `label`, `pct`, `caption` («38% left»), `resets_at` |
 | `rows` | `items[]`: `id`, `label`, `value` |
-| `choice` | `options[]`: `id`, `label`, `subtitle`, `icon`; `selected`; `command` — a template, `{id}` replaced by the picked option's id (no `{id}`: send it as is); optional `subtitle` for the whole choice |
+| `choice` | `options[]`: `id`, `label`, `subtitle`, `icon`; `selected`; `command` — a template, `{id}` replaced by the picked option's id (no `{id}`: send it as is); optional `subtitle` for the whole choice; optional `more`: `{"label": "More models", "result": "status.v1.models.json"}` — further options, for a step or group titled `label`, in another result of the same answer: `{"v": 1, "options": […]}`, picked with the same `command` |
 | `actions` | `items[]`: `label`, `cmd` |
 
 Sections sent today, in this order:
 
 | id | type | notes |
 |---|---|---|
-| `model` | choice | Claude Code: `opus` / `fable` / `sonnet` / `haiku`, command `/model {id}`; the selected option's label is the full name («Opus 5.5»). When this machine has run a newer version of the selected model, the alias is labelled with that one («Opus 5.6») and the selected model is an extra option whose `id` is its full id (`claude-opus-5-5`). The choice also becomes the default for new sessions. A runtime without aliases (Codex…) sends one option `current` and the command `/model`, which opens the CLI's own picker. |
+| `model` | choice | Claude Code: its own `/model` menu, command `/model {id}`; an `id` is an alias (`opus`) or a full model id (`claude-opus-5-5`). `options` holds the main models and the selected one; the menu's «More models» are in the result `more` names (below). While the bot hasn't got the menu, or for a container signed in on its own: `opus` / `fable` / `sonnet` / `haiku`, plus the selected model when a newer version of it was seen, and no `more`. The choice also becomes the default for new sessions. A runtime without a menu (Codex…) sends one option `current` and the command `/model`, which opens the CLI's own picker. |
 | `effort` | choice | `low` / `medium` / `high` / `xhigh` / `max`, command `/effort {id}`. Claude Code **saves** the level for that model on the machine, so it applies to every session using the model. Sent only when the level is known (needs `KIKUBOT_USAGE_LIMITS`). |
 | `context` | meter | |
 | `limits` | meters | the account's limits: the freshest report of any agent on that machine. A docker agent gets them only when its container is signed in to the host's account (`DOCKER_AGENT_<NAME>_HOST_ACCOUNT=true`, siblings included) |

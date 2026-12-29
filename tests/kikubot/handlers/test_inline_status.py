@@ -95,6 +95,15 @@ async def test_targeted_returns_card_and_json(env, monkeypatch):
     assert query.answer.call_args.kwargs == {"cache_time": 0, "is_personal": True}
 
 
+async def test_older_models_come_as_a_result_of_their_own(env, monkeypatch):
+    monkeypatch.setattr(AgentStatus, "more_models_json", lambda self: '{"v":1}')
+    update, query = _update(monkeypatch, OWNER, f"status {CHAT}:42")
+    await inline_status.inline_status_handler(update, _ctx())
+    results = query.answer.call_args.args[0]
+    assert [r.id for r in results][2:] == ["status.v1.models.json"]
+    assert results[2].input_message_content.message_text == '{"v":1}'
+
+
 async def test_chat_id_must_match_the_binding(env, monkeypatch):
     update, query = _update(monkeypatch, OWNER, "status -100999:42")
     await inline_status.inline_status_handler(update, _ctx())

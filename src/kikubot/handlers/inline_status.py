@@ -58,6 +58,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 
 from ..agent_status import (
     MAX_JSON_CHARS,
+    MORE_MODELS_RESULT,
     AgentStatus,
     agent_state,
     last_error_of,
@@ -526,6 +527,9 @@ async def inline_status_handler(
                     input_message_content=InputTextMessageContent(st.to_json()),
                 ),
             ]
+            more = st.more_models_json()
+            if more is not None:
+                results += _articles([(MORE_MODELS_RESULT, more)])
     else:
         needle = query.query.strip().lower()
         if needle == "status":

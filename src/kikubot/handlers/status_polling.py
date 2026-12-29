@@ -609,6 +609,18 @@ async def _check_runtime_versions(bot: Bot) -> None:
             logger.debug("Runtime version check failed for %s: %s", rt.name, e)
 
 
+async def _refresh_model_menus() -> None:
+    """Ask each agent CLI for its model menu, which the status sheet offers."""
+    from ..agent_status import note_models
+    from ..runtimes import RUNTIMES
+
+    for rt in RUNTIMES.values():
+        try:
+            note_models(rt.name, await rt.list_models())
+        except Exception as e:  # noqa: BLE001 — the picker has a fallback
+            logger.debug("Model menu of %s unavailable: %s", rt.name, e)
+
+
 async def _report_unknown_screens(bot: Bot) -> None:
     """Tell the notifications chat about screens the parser can't read yet
     (screen_canary.py): once per shape, a few a day at most."""
@@ -785,6 +797,8 @@ async def status_poll_loop(bot: Bot) -> None:
     )
     topic_probe_pos = 0
     wt_probe_pos = 0
+    # Beside the loop: a CLI slow to answer must not hold the first ticks.
+    menus = asyncio.create_task(_refresh_model_menus())
     while True:
         try:
             # Periodic topic-existence probe — ONE topic per cycle, round-robin
@@ -802,6 +816,8 @@ async def status_poll_loop(bot: Bot) -> None:
             if now - last_version_check >= RUNTIME_VERSION_CHECK_INTERVAL:
                 last_version_check = now
                 await _check_runtime_versions(bot)
+                if menus.done():
+                    menus = asyncio.create_task(_refresh_model_menus())
             await _report_unknown_screens(bot)
 
             # Quiet turns (handlers/quiet_turn.py): deliver the outcome of

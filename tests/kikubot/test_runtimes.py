@@ -8,10 +8,20 @@ mistaken for idle by Claude's status-line detector, and vice-versa.
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from kikubot.runtimes import CLAUDE, CODEX, GLM, GROK, KIMI, get_runtime
+from kikubot.runtimes import (
+    CLAUDE,
+    CODEX,
+    GLM,
+    GROK,
+    KIMI,
+    ModelOption,
+    get_runtime,
+    parse_model_menu,
+)
 
 _SEP = "─" * 40
 
@@ -549,6 +559,72 @@ class TestCliVersion:
     async def test_missing_binary_returns_none(self, tmp_path, monkeypatch):
         self._patch_cmd(monkeypatch, str(tmp_path / "does-not-exist"))
         assert await CODEX.cli_version() is None
+
+
+class TestModelMenu:
+    """The CLI's own `/model` menu, asked over its control channel."""
+
+    ANSWER = json.dumps(
+        {
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "response": {
+                    "models": [
+                        {"value": "default", "displayName": "Default"},
+                        {
+                            "value": "opus",
+                            "displayName": "Opus 5.6",
+                            "resolvedModel": "claude-opus-5-6",
+                        },
+                        {
+                            "value": "claude-opus-5-5",
+                            "displayName": "Opus 5.5",
+                            "overflow": True,
+                        },
+                    ]
+                },
+            },
+        }
+    )
+    MENU = (
+        ModelOption("opus", "Opus 5.6", "claude-opus-5-6"),
+        ModelOption("claude-opus-5-5", "Opus 5.5", "claude-opus-5-5", older=True),
+    )
+
+    def test_reads_the_answer_among_other_lines(self):
+        assert (
+            parse_model_menu(f'junk\n[]\n{{"type": "x"}}\n{self.ANSWER}') == self.MENU
+        )
+
+    def test_an_unknown_shape_is_no_menu(self):
+        assert parse_model_menu('{"type": "control_response", "response": {}}') == ()
+
+    async def test_asks_without_a_prompt_or_the_users_settings(
+        self, tmp_path, monkeypatch
+    ):
+        # Loaded settings would run the SessionStart hook in the bot's pane.
+        import kikubot.runtimes as rt
+
+        (tmp_path / "answer").write_text(self.ANSWER + "\n")
+        fake = tmp_path / "claude"
+        fake.write_text(
+            f'#!/bin/sh\nprintf "[%s]" "$@" > {tmp_path}/args\n'
+            f"cat > {tmp_path}/stdin\ncat {tmp_path}/answer\n"
+        )
+        fake.chmod(0o755)
+        monkeypatch.setattr(
+            rt, "config", SimpleNamespace(claude_command=str(fake), config_dir=tmp_path)
+        )
+        assert await CLAUDE.list_models() == self.MENU
+        assert "[--setting-sources][]" in (tmp_path / "args").read_text()
+        [sent] = (tmp_path / "stdin").read_text().splitlines()
+        assert json.loads(sent)["request"] == {"subtype": "initialize"}
+
+    async def test_no_menu_without_the_cli_or_for_another_provider(self, monkeypatch):
+        monkeypatch.setattr(CLAUDE, "cli_binary", lambda: None)
+        assert await CLAUDE.list_models() == ()
+        assert await GLM.list_models() == ()
 
 
 def _write_rollout(root, sid, cwd, *, ts="2026-07-15T10-00-00", turns=("hi",)):

@@ -270,6 +270,16 @@ class UsageLimit:
 
 
 @dataclass(frozen=True)
+class ModelOption:
+    """One line of the CLI's own model menu."""
+
+    id: str  # what `/model <id>` takes: an alias («opus») or a full id
+    label: str  # «Opus 5.6»
+    model: str  # the full id it stands for
+    older: bool = False  # the CLI keeps it under «More models»
+
+
+@dataclass(frozen=True)
 class AgentUsage:
     """What a transcript batch says about the session (None = not reported)."""
 
@@ -811,6 +821,11 @@ class AgentRuntime(abc.ABC):
     # Model aliases the CLI's `/model <alias>` accepts, (alias, label), for the
     # status sheet's model picker; () = no picker, `/model` opens the CLI's own.
     model_aliases: tuple[tuple[str, str], ...] = ()
+
+    async def list_models(self) -> tuple[ModelOption, ...]:
+        """The CLI's own model menu, in its order; () when it can't be asked."""
+        return ()
+
     # Levels `/effort <level>` accepts; () = no effort picker.
     effort_levels: tuple[str, ...] = ()
 
@@ -899,6 +914,32 @@ class AgentRuntime(abc.ABC):
         Default is Claude Code's ``/exit``; Codex overrides.
         """
         return "/exit"
+
+
+def parse_model_menu(output: str) -> tuple[ModelOption, ...]:
+    """The models in Claude Code's answer to an `initialize` control request.
+
+    Its «Default» line is left out: it only repeats another one.
+    """
+    for line in output.splitlines():
+        try:
+            data = json.loads(line)
+            if data["type"] != "control_response":
+                continue
+            models = data["response"]["response"]["models"]
+            return tuple(
+                ModelOption(
+                    m["value"],
+                    m["displayName"],
+                    m.get("resolvedModel") or m["value"],
+                    bool(m.get("overflow")),
+                )
+                for m in models
+                if m["value"] != "default"
+            )
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return ()
 
 
 class ClaudeRuntime(AgentRuntime):
@@ -1010,6 +1051,45 @@ class ClaudeRuntime(AgentRuntime):
         ("sonnet", "Sonnet"),
         ("haiku", "Haiku"),
     )
+
+    async def list_models(self) -> tuple[ModelOption, ...]:
+        # The control channel the Agent SDK uses: `initialize` answers with the
+        # `/model` menu, «More models» included. No prompt goes in, so nothing
+        # is spent. No settings are loaded: the bot runs in a tmux pane, and
+        # the SessionStart hook would take this process for that pane's agent.
+        binary = self.cli_binary()
+        if binary is None:
+            return ()
+        request = {
+            "type": "control_request",
+            "request_id": "models",
+            "request": {"subtype": "initialize"},
+        }
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                *("-p", "--verbose", "--no-session-persistence"),
+                *("--input-format", "stream-json", "--output-format", "stream-json"),
+                *("--strict-mcp-config", "--setting-sources", ""),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                cwd=config.config_dir,
+            )
+        except OSError:
+            return ()
+        try:
+            out, _ = await asyncio.wait_for(
+                proc.communicate(json.dumps(request).encode() + b"\n"), timeout=20
+            )
+        except (OSError, asyncio.TimeoutError):
+            return ()
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        return parse_model_menu(out.decode(errors="replace"))
+
     # `claude --help`: --effort <level> (low, medium, high, xhigh, max). The
     # slash form SAVES the level for that model in ~/.claude/settings.json, so
     # it reaches every session on the machine, not just this one.
@@ -1949,6 +2029,9 @@ class ClaudeCompatRuntime(ClaudeRuntime):
     def _claude_invocation(self) -> str:
         path = shlex.quote(str(self.settings_path))
         return f"{config.claude_command} --settings {path}"
+
+    async def list_models(self) -> tuple[ModelOption, ...]:
+        return ()
 
     async def cli_version(self) -> str | None:
         # Same binary as Claude: its canary already watches it — a second

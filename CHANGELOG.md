@@ -8,6 +8,11 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
 
 ### Added
 
+- **The model picker offers every model Claude Code does.** The status sheet
+  had four families written into the bot; it now shows the CLI's own `/model`
+  menu, asked at start and every 6 h, with older versions under «More models»
+  (a result of its own, `status.v1.models.json`, for clients that read it) —
+  [docs/agent-status-format.md](docs/agent-status-format.md).
 - **A project's permanent links in one list.** An agent that hands over a
   dashboard or a published page writes `(save link: <url> | <title> | <note>)`;
   the chat shows a link, and a client reads the project's whole list with the

@@ -13,7 +13,7 @@ import pytest
 from kikubot import agent_status
 from kikubot import session as session_mod
 from kikubot.config import config
-from kikubot.runtimes import AgentUsage, UsageLimit, get_runtime
+from kikubot.runtimes import AgentUsage, ModelOption, UsageLimit, get_runtime
 
 NOW = 1_900_000_000.0
 _SNAP = {
@@ -84,6 +84,7 @@ def env(tmp_path, monkeypatch):
         agent_status._usage,
         agent_status._files,
         agent_status._agents,
+        agent_status._models,
     ):
         cache.clear()
     sm = _FakeSM()
@@ -91,6 +92,7 @@ def env(tmp_path, monkeypatch):
     yield SimpleNamespace(dir=tmp_path, sm=sm, claude_settings=claude_settings)
     agent_status._panes.clear()
     agent_status._usage.clear()
+    agent_status._models.clear()
 
 
 def _write(dir_, window, snap):
@@ -613,6 +615,65 @@ def test_a_newer_version_of_the_selected_model_is_offered(env):
         {"id": "opus", "label": "Opus 5.6"},
         {"id": "claude-opus-5-5", "label": "Opus 5.5"},
     ]
+
+
+_MENU = (
+    ModelOption("opus", "Opus 5.6", "claude-opus-5-6"),
+    ModelOption("fable", "Fable 5.2", "claude-fable-5-2"),
+    ModelOption("claude-opus-5-5", "Opus 5.5", "claude-opus-5-5", older=True),
+    ModelOption("claude-fable-5-1", "Fable 5.1", "claude-fable-5-1", older=True),
+)
+
+
+def _picker(model_id: str, name: str, dir_) -> tuple[dict, list[str]]:
+    """The model section for a session on ``model_id``, and «More models»."""
+    snap = {**_SNAP, "model": {"id": model_id, "display_name": name}}
+    _write(dir_, "@5", snap)
+    st = agent_status.build_status("@5", now=NOW)
+    section = next(
+        s for s in json.loads(st.to_json())["sections"] if s["id"] == "model"
+    )
+    more = json.loads(st.more_models_json() or '{"options": []}')
+    return section, [o["label"] for o in more["options"]]
+
+
+def test_the_picker_offers_the_clis_own_menu(env):
+    agent_status.note_models("claude", _MENU)
+    section, more = _picker("claude-opus-5-6[1m]", "Opus 5.6", env.dir)
+    assert section["selected"] == "opus" and section["command"] == "/model {id}"
+    assert [o["label"] for o in section["options"]] == ["Opus 5.6", "Fable 5.2"]
+    assert section["more"]["result"] == agent_status.MORE_MODELS_RESULT
+    assert more == ["Opus 5.5", "Fable 5.1"]
+
+
+def test_an_older_selected_model_is_shown_with_the_main_ones(env):
+    agent_status.note_models("claude", _MENU)
+    section, more = _picker("claude-opus-5-5", "Opus 5.5", env.dir)
+    assert section["selected"] == "claude-opus-5-5"
+    labels = [o["label"] for o in section["options"]]
+    assert labels == ["Opus 5.6", "Opus 5.5", "Fable 5.2"]
+    assert more == ["Fable 5.1"]
+
+
+def test_a_model_gone_from_the_menu_stays_selected(env):
+    agent_status.note_models("claude", _MENU)
+    section, _ = _picker("claude-opus-4-1", "Opus 4.1", env.dir)
+    assert section["selected"] == "claude-opus-4-1"
+    assert {"id": "claude-opus-4-1", "label": "Opus 4.1"} in section["options"]
+
+
+def test_a_failed_ask_keeps_the_menu(env):
+    agent_status.note_models("claude", _MENU)
+    agent_status.note_models("claude", ())
+    assert agent_status._models["claude"] == _MENU
+
+
+def test_a_container_with_its_own_login_keeps_the_aliases(env, monkeypatch):
+    agent_status.note_models("claude", _MENU)
+    monkeypatch.setattr(agent_status, "spends_host_account", lambda binding: False)
+    section, more = _picker("claude-opus-5-6", "Opus 5.6", env.dir)
+    assert [o["id"] for o in section["options"]] == ["opus", "fable", "sonnet", "haiku"]
+    assert "more" not in section and more == []
 
 
 def test_newest_version_is_compared_by_number():
