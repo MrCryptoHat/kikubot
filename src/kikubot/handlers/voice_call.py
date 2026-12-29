@@ -88,6 +88,18 @@ HANG_UP_NOTE = (
     + ". Answer that with one short goodbye: don't hand it to the backend and"
     " don't ask anything."
 )
+# KIKUBOT_VOICE_LANGUAGE: the mic also hears whoever is beside the user, and
+# the voice answered them and handed their talk to the agent as requests. In
+# the bot's own note, not a folder's voice file: that one is introduced as
+# manner only, and this decides what is passed on.
+LANGUAGE_NOTE = (
+    "\n\nThe user speaks {language} to you. Other people may be talking near them:"
+    " speech in any other language is meant for them, not for you. Say nothing"
+    " at all to it, not even that you are listening: don't answer, don't ask"
+    " about it and don't hand it to the backend. Then wait for the user's next"
+    " words. Foreign names, terms or quotes inside a {language} sentence are"
+    " still the user talking to you."
+)
 # An inline query is at most 256 characters; this leaves room for the rest.
 MAX_PIECE_CHARS = 200
 
@@ -224,6 +236,8 @@ def _with_style(note: str, folder: str, style: str) -> str:
     the caller likes to be spoken to (last: it is about manner, the same for
     every agent)."""
     note += HANG_UP_NOTE
+    if config.voice_call_language:
+        note += LANGUAGE_NOTE.format(language=config.voice_call_language)
     if folder:
         # The agent writes this file (in a container, its own workspace): it
         # may shape how the voice speaks, not whom it speaks for.
@@ -323,7 +337,7 @@ async def _start(
                 offer,
                 thread_id=state.session_id or None,
                 note=_with_style(_voice_note(binding, state.cwd), folder_voice, style),
-                start_instructions=voice_relay.CALL_HINT,
+                start_instructions=voice_relay.CALL_HINT + voice_relay.language_hint(),
             )
         elif route == "relay" and bot is not None:
             binary = get_runtime(CODEX_RUNTIME).cli_binary()

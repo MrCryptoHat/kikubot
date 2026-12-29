@@ -66,6 +66,7 @@ def env(monkeypatch: pytest.MonkeyPatch):
     sm = _FakeSM()
     monkeypatch.setattr(voice_call, "session_manager", sm)
     monkeypatch.setattr(voice_call.config, "host_name", "box")
+    monkeypatch.setattr(voice_call.config, "voice_call_language", "")
     monkeypatch.setattr(get_runtime("codex"), "cli_binary", lambda: "/bin/codex")
     monkeypatch.setattr(voice_call, "_offers", {})
 
@@ -421,6 +422,21 @@ async def test_a_bad_offer_with_a_style_is_bad_offer(env, body) -> None:
     states = await _send(_pack(body, size=200))
     assert states[-1]["error"] == "bad_offer"
     assert env.calls == []
+
+
+def test_the_voice_ignores_other_languages_only_when_told_the_users(
+    env, monkeypatch
+) -> None:
+    assert "any other language" not in voice_call._with_style("NOTE", "", "")
+    assert "another language" not in voice_call.voice_relay.relay_instructions("a")
+    monkeypatch.setattr(voice_call.config, "voice_call_language", "Welsh")
+    # A request comes with the bystanders' talk before it: whoever takes it
+    # (the relay, a Codex session) is told to drop that part.
+    assert "The user speaks Welsh." in voice_call.voice_relay.relay_instructions("a")
+    note = voice_call._with_style("NOTE", "FOLDER", "")
+    assert "The user speaks Welsh to you" in note and "{" not in note
+    # The bot's own rule, before the folder's file ("manner only").
+    assert note.index("any other language") < note.index("FOLDER")
 
 
 async def test_the_agents_folder_has_its_own_voice_instructions(env, tmp_path) -> None:

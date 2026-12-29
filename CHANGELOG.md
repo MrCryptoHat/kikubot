@@ -46,6 +46,9 @@ Notable changes to Kiku Bot (ccbot until 2026-11). Format loosely follows
   both. Audio then goes between the phone and OpenAI on
   the ChatGPT plan Codex is signed in with —
   [docs/voice-format.md](docs/voice-format.md).
+- **`KIKUBOT_VOICE_LANGUAGE`**: the language you speak on voice calls. The
+  voice stays silent on any other, taking it as talk to someone beside you,
+  and hands none of it to the agent.
 - **Which agents run, per group, in one query:** the inline query
   `sessions <chat_id>` gives the state of every topic in that group with an
   agent, and the machine's name (`KIKUBOT_HOST_NAME`) for apps that count

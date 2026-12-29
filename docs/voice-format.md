@@ -184,6 +184,11 @@ name, the machine (`KIKUBOT_HOST_NAME`) and the folder. Without the note,
 asked where it runs, the model answered by itself as a generic cloud
 assistant, and the call felt like a fresh session.
 
+With `KIKUBOT_VOICE_LANGUAGE` set (a language by name, `English`), the note
+also tells the voice to stay silent on speech in any other language: that is
+someone beside the user, not a request. It holds for every agent of that bot.
+Unset, the voice answers any language.
+
 ## An agent's own instructions for its voice
 
 A file `.kikubot/voice.md` in the agent's folder (a container agent: in its

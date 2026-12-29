@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..codex_voice import Progress
+from ..config import config
 from ..i18n import tr
 from ..inject.core import sanitize_inject_text
 from ..runtimes import TurnResult, get_runtime
@@ -67,6 +68,14 @@ CALL_HINT = (
     " names, its tone, what not to read aloud) goes in .kikubot/voice.md in"
     " your working folder, up to 2,000 characters: write it there when the"
     " user asks for voice instructions."
+)
+# The voice stays silent on other languages (voice_call.LANGUAGE_NOTE), but what
+# it heard since the user's last words is one turn: their next request arrives
+# with the bystanders' talk in front of it.
+LANGUAGE_HINT = (
+    " The user speaks {language}. A request may also hold speech in another"
+    " language, picked up from people beside the user: drop it and take only"
+    " what is said in {language} (foreign names and terms inside it stay)."
 )
 SETTLE_SEC = 3.0
 ASK_TIMEOUT_SEC = 120.0
@@ -188,6 +197,12 @@ async def recent_history(wid: str) -> str:
     return "\n\n".join(reversed(lines))
 
 
+def language_hint() -> str:
+    """The rule on others' speech, or "" when no call language is set."""
+    language = config.voice_call_language
+    return LANGUAGE_HINT.format(language=language) if language else ""
+
+
 def relay_instructions(agent: str) -> str:
     """Developer instructions of the relay thread: pass words on, nothing else."""
     return (
@@ -199,7 +214,7 @@ def relay_instructions(agent: str) -> str:
         " with text(r), then reply with exactly that text, never an empty reply."
         " Never use any other tool, never start other agents, never read files"
         " or run commands, and never answer by yourself: only the agent knows"
-        " the user's work."
+        " the user's work." + language_hint()
     )
 
 

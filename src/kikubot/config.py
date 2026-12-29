@@ -380,6 +380,10 @@ class Config:
         # Codex model of a voice call's relay thread (handlers/voice_relay.py);
         # empty = Codex's default. A small fast one keeps the hand-off short.
         self.voice_relay_model = os.getenv("KIKUBOT_VOICE_RELAY_MODEL", "").strip()
+        # The language the user speaks on voice calls, by name ("English"):
+        # the voice stays silent on speech in any other, as meant for someone
+        # beside them (handlers/voice_call.py). Empty = it answers any.
+        self.voice_call_language = os.getenv("KIKUBOT_VOICE_LANGUAGE", "").strip()
         # The machine's name in the inline `sessions` answer: a client that
         # talks to several bots counts live agents per machine by it.
         self.host_name = (
